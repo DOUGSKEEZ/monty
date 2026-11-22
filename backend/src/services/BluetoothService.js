@@ -16,6 +16,12 @@ const BluetoothLinkMonitor = require('./BluetoothLinkMonitor');
 const BluetoothLinkRecovery = require('./BluetoothLinkRecovery');
 const BluetoothLinkState = require('./BluetoothLinkState');
 
+// How long bt-connect.sh keeps paging the speaker (it gets the number as BT_CONNECT_BUDGET).
+// 40 s = about when Doug's original script gave up. Audio that is up at that point gets
+// 10 s more to prove it holds, so we stop the script 15 s after the budget: it always
+// gets to exit with a code and its trace.
+const CONNECT_BUDGET_S = 40;
+
 class BluetoothService extends IBluetoothService {
   constructor(configManager, retryHelper, circuitBreaker, serviceRegistry, serviceWatchdog) {
     super();
@@ -247,13 +253,18 @@ class BluetoothService extends IBluetoothService {
             await execPromise(`${this.bluetoothScript} wakeup`);
           }
 
-          // Execute the connection command with a longer timeout
-          const { stdout, stderr } = await execPromise(`${this.bluetoothScript} connect`, { timeout: 90000 });
-          
+          // The script owns the whole cold start (page, wait, page again until the audio holds)
+          const { stdout } = await execPromise(`${this.bluetoothScript} connect`, {
+            timeout: (CONNECT_BUDGET_S + 15) * 1000,
+            env: { ...process.env, BT_CONNECT_BUDGET: String(CONNECT_BUDGET_S) }
+          });
+
           // Exit 0 = speaker audio ready (see the exit-code contract at the top of bt-connect.sh)
           const success = stdout.includes('Success!') || stdout.includes('ready for playback');
 
           if (success) {
+            // Each cold start's step-by-step trace, for comparing mornings
+            logger.info(`Bluetooth connect trace:\n${stdout.trim()}`);
             this.isConnected = true;
             this.isAudioReady = true;
             this.linkRecovery.noteConnected();
@@ -280,7 +291,8 @@ class BluetoothService extends IBluetoothService {
             
             prometheusMetrics.recordOperation('bluetooth-connect', false);
             prometheusMetrics.setServiceHealth('BluetoothService', 'warning');
-            
+
+            this.linkMonitor.leaveLinkAlone();
             this.connectionInProgress = false;
             return {
               success: false,
@@ -306,17 +318,31 @@ class BluetoothService extends IBluetoothService {
           prometheusMetrics.recordOperation('bluetooth-connect', false);
           prometheusMetrics.setServiceHealth('BluetoothService', 'error');
 
+          // The script already tried everything it knows for the whole budget, so
+          // Monty reports the result and does not retry on its own, here or from the
+          // link monitor (a retry once said "Music should be back" while nothing was
+          // playing).
+          this.linkMonitor.leaveLinkAlone();
           this.connectionInProgress = false;
 
-          // bt-connect.sh exit-code contract:
-          // 2 = stuck (BlueZ busy, or profile connected but no audio sink) - recovery takes over.
-          // 1 = speaker unreachable (asleep/off) - a bluetoothd restart can't fix that.
-          if (error.code === 2 && !fromRecovery) {
-            this.linkRecovery.recover('connect-failed', 'user').catch(() => {});
+          // bt-connect.sh exit-code contract
+          // 2 = the speakers answered but their audio never held
+          // 1 = the speakers never answered (off, not on Bluetooth, out of range)
+          // 3 = Monty's USB Bluetooth dongle is missing/off, or the speaker isn't paired with it
+          if (error.code === 2) {
             return {
               success: false,
-              message: 'Speakers connected without audio - Monty is resetting Bluetooth and will reconnect in about a minute',
-              error: 'RECOVERING'
+              message: 'The speakers woke up but their audio never held - try Connect again',
+              error: 'AUDIO_NOT_SETTLED',
+              details: { stdout: error.stdout?.trim() || '' }
+            };
+          }
+          if (error.code === 3) {
+            return {
+              success: false,
+              message: "Monty's USB Bluetooth adapter isn't ready - is it plugged in?",
+              error: 'ADAPTER_NOT_READY',
+              details: { stdout: error.stdout?.trim() || '' }
             };
           }
           if (error.code === 1) {

@@ -58,6 +58,7 @@ class BluetoothLinkMonitor {
     this.onStuck = onStuck;
     this.isBusy = isBusy;
     this.silentChecks = 0;
+    this.leavingLinkAlone = false; // set after a failed connect, cleared once the link is gone or audio is back
     this.macUnderscored = deviceMac.replace(/:/g, '_');
     this.cardPath = `/card/bluez_card.${this.macUnderscored}/bluez`;
 
@@ -82,6 +83,17 @@ class BluetoothLinkMonitor {
       this.timer = null;
       logger.info('Bluetooth link monitor stopped');
     }
+  }
+
+  /**
+   * After a failed connect: bt-connect.sh already tried for its whole budget, so
+   * don't treat whatever link it left behind as stuck (no automatic retry, and no
+   * "recovered" toast for music that was never started). Normal checks resume
+   * once that link is gone or the speaker's audio is back.
+   */
+  leaveLinkAlone() {
+    this.leavingLinkAlone = true;
+    this.silentChecks = 0;
   }
 
   /**
@@ -119,6 +131,7 @@ class BluetoothLinkMonitor {
         return;
       }
       this.silentChecks = 0;
+      this.leavingLinkAlone = false;
       if (sink.state !== 'RUNNING' || !MONITORED_CODECS[sink.codec] || !sink.rate || !sink.hci) {
         this.windows = [];
         this.settled = false;
@@ -168,6 +181,11 @@ class BluetoothLinkMonitor {
   async _checkStuck() {
     if (!this.onStuck || this.isBusy()) {
       this.silentChecks = 0;
+      return;
+    }
+    if (this.leavingLinkAlone) {
+      this.silentChecks = 0;
+      if (!(await this._linkUp())) this.leavingLinkAlone = false;
       return;
     }
     if (await this._sourcePresent()) {

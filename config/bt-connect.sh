@@ -1,346 +1,409 @@
 #!/bin/bash
 #
-# Bluetooth speaker control for Monty (called by backend BluetoothService).
+# bt-connect.sh - connect Monty to the Klipsch The Fives through the USB Bluetooth
+# dongle. Called by the backend's BluetoothService:
+#   connect | disconnect | status | init | wakeup | debug
 #
-# `connect` exit codes - a contract BluetoothService acts on:
-#   0 = speaker audio ready (its PulseAudio sink exists)
-#   1 = speaker unreachable (asleep, off, or out of range) - a reset can't help
-#   2 = stuck: BlueZ answered "busy", or the playback profile connected but no
-#       audio sink ever appeared - the backend's stuck-link recovery takes over
+# How a cold start goes (Doug's observations + logs, 2025-2026): the first page
+# wakes the speaker but usually doesn't connect. Its first audio link, if one
+# comes up, drops 1-5 s after it appears. A later connection sticks, and the
+# aptX HD link settles a few seconds after that.
+#
+# Doug's original script (May 2025) got through that by paging, letting BlueZ
+# finish (`bluetoothctl -- connect` waits for BlueZ's answer), waiting 8 s,
+# checking, pausing 3 s and paging again. Its check always came after the
+# speaker's drop, so it paged a second time when the speaker was ready for it.
+# This script keeps that rhythm, and gives up after about as long as the
+# original did (~40 s). The aim: this script, not the backend or the scheduler,
+# gets the speaker from asleep to playing.
+#
+# `connect` exit codes (BluetoothService acts on them):
+#   0 = audio ready: the speaker's sink held for SETTLE seconds
+#   1 = the speaker never answered: off, not on its Bluetooth input, or out of range
+#   2 = the speaker answered, but its audio never held before the time ran out
+#   3 = Monty's side: the USB dongle is missing or off, or the speaker isn't paired with it
+#
+# No sudo anywhere, so a run by hand is safe (`bt-connect.sh status`, `debug`).
 
 ACTION=$1
-DEBUG_FLAG=$2
 SPEAKER_MAC="54:B7:E5:87:7B:73"
 SPEAKER_NAME="Klipsch The Fives"
-SPEAKER_SINK="bluez_sink.${SPEAKER_MAC//:/_}"
-# The speaker is paired on the TP-Link UB500 dongle. A 2nd (onboard) radio
-# handles BLE sensor scanning and may be BlueZ's "default" controller, so we
-# pin ALL speaker bluetoothctl ops to the dongle by MAC to avoid the wrong radio.
-CONTROLLER_MAC="E0:D3:62:EA:29:10"
-# A2DP Sink = the speaker's playback side (Monty -> speaker). The Fives also
-# offers A2DP Source, so a plain "connect" (all profiles) can fall through to the
-# reverse direction (speaker -> Monty: "connected" but silent) when the forward
-# one is stuck "busy" - seen Oct 31 2026 after a speaker power-cycle.
+# The speaker is paired with the TP-Link UB500 dongle. Never use the PC's own
+# radio: it is weak, and it is busy scanning the Govee sensors.
+DONGLE_MAC="E0:D3:62:EA:29:10"
+# Ask only for the playback direction (Monty -> speaker). The Fives also offer
+# the reverse direction, which once came up instead: "connected", but silent
+# (Oct 31 2026).
 A2DP_SINK_UUID="0000110b-0000-1000-8000-00805f9b34fb"
-PREFERRED_CODEC="aptx_hd"  # Asked for on every fresh connect (see prefer_hifi_codec)
-CONNECT_ATTEMPTS=2
-SINK_TIMEOUT=36   # Seconds to wait for the audio sink after the profile connects
-SINK_SETTLE=5     # Sink must be seen this many seconds in a row before "ready" - a speaker
-                  # waking from deep sleep drops the link ~1-2 s after the sink first
-                  # appears, then reconnects ~20 s later (Nov 1 + Nov 2 2026)
+SPEAKER_SINK="bluez_sink.${SPEAKER_MAC//:/_}"
+SPEAKER_CARD="/card/bluez_card.${SPEAKER_MAC//:/_}/bluez"
 
-# Function to log debug info if debug flag is set
-debug_log() {
-  if [ "$DEBUG_FLAG" = "debug" ]; then
-    echo "[DEBUG] $1"
-  fi
+BUDGET=${BT_CONNECT_BUDGET:-40}  # seconds to keep paging (BluetoothService passes its own).
+                                 # Doug: the original gave up within 30-40 s, and waiting
+                                 # longer only makes a failure take longer
+SETTLE=10        # the audio must hold this long. In all 19 cold starts in Nov 2026 that
+                 # reached audio, the first audio link dropped 1-5 s after it appeared.
+                 # The original checked 8 s after BlueZ answered, then gave the sink 3 s.
+                 # Audio that is up when the time runs out still gets these seconds.
+REPAGE_GAP=11    # page again this long after BlueZ answers = the original's 8 s wait + 3 s pause
+DROP_GAP=6       # ...and at least this long after the audio drops. The original's next page
+                 # came 6-10 s after the speaker's 1-5 s drop
+PAGE_MIN_LEFT=5  # no new page with less time left than this. An awake speaker's audio comes up
+                 # ~3-4 s after a page; anything later can't count, and the speaker would
+                 # connect after Monty had already reported a failure
+LINK_NO_AUDIO=10 # a classic link this old with no audio: page anyway, so BlueZ sets up audio on it
+LINK_STUCK=25    # ...and this old, still with no audio: only noted in the log for now. Tearing
+                 # a link down mid-wake broke a cold start once (Nov 19), so no disconnect
+                 # until a trace shows one is needed
+PREFER_HIFI=1    # after the audio holds, ask for aptX HD if a fallback left the speaker on SBC,
+CODEC_ROOM=14    # but only with this many seconds left (8 for the sink to come back + CODEC_SETTLE
+                 # + 1). In practice that means a connect to awake speakers, not a cold start
+PREFERRED_CODEC="aptx_hd"
+CODEC_SETTLE=5   # the sink that the codec switch recreates must hold this long
+
+# The backend's environment finds PulseAudio's system socket by itself; this
+# makes a run by hand find it too.
+export PULSE_SERVER=${PULSE_SERVER:-unix:/var/run/pulse/native}
+
+T0=$(date +%s%N)
+elapsed_ms() { echo $(( ($(date +%s%N) - T0) / 1000000 )); }
+log() {
+  local ms; ms=$(elapsed_ms)
+  printf '[+%d.%ds] %s\n' $((ms / 1000)) $(((ms % 1000) / 100)) "$*"
 }
 
-# Run bluetoothctl command(s) against the speaker's controller (the dongle),
-# not whatever BlueZ currently treats as "default" (the onboard scanning radio).
-btctl() {
-  { echo "select $CONTROLLER_MAC"; sleep 0.2; echo "$*"; sleep 0.4; echo "quit"; } | bluetoothctl 2>/dev/null
-}
+# --- Monty's side: which radio, and is the speaker paired with it ---
 
-# Connect ONLY the A2DP Sink profile on the dongle (bluetoothctl 5.72's connect
-# can't take a profile, so use BlueZ's D-Bus ConnectProfile). hci numbers shuffle
-# across reboots, so resolve the dongle's hciN from its MAC.
-# Returns 0 = connected, 2 = BlueZ busy (stuck), 1 = anything else (asleep/off/unreachable)
-connect_playback() {
-  local hci out
-  hci=$(hciconfig | awk -v mac="$CONTROLLER_MAC" '/^hci/{h=$1; sub(":","",h)} $0 ~ "BD Address: " mac {print h; exit}')
-  if [ -z "$hci" ]; then
-    echo "Bluetooth dongle $CONTROLLER_MAC not found"
-    return 1
-  fi
-  out=$(dbus-send --system --print-reply --reply-timeout=20000 --dest=org.bluez \
-    "/org/bluez/$hci/dev_${SPEAKER_MAC//:/_}" org.bluez.Device1.ConnectProfile string:$A2DP_SINK_UUID 2>&1)
-  if echo "$out" | grep -qE "method return|AlreadyConnected"; then
-    return 0
-  fi
-  echo "ConnectProfile failed: $(echo "$out" | grep -o 'Error.*' | head -1)"
-  if echo "$out" | grep -qi "busy"; then
-    return 2
-  fi
+# hci numbers shuffle across reboots, so find the dongle by its address.
+find_dongle() {
+  local path addr
+  for path in $(busctl --list tree org.bluez 2>/dev/null | grep -E '^/org/bluez/hci[0-9]+$'); do
+    addr=$(busctl get-property org.bluez "$path" org.bluez.Adapter1 Address 2>/dev/null | awk -F'"' '{print $2}')
+    if [ "$addr" = "$DONGLE_MAC" ]; then
+      echo "${path##*/}"
+      return 0
+    fi
+  done
   return 1
 }
 
-# One line for the logs on failure: is there any link to the speaker, and is it
-# classic (ACL - can carry audio) or LE (low energy - can't)?
-link_report() {
-  local link
-  link=$(hcitool con 2>/dev/null | grep "$SPEAKER_MAC" | awk '{print $2}' | head -1)
-  echo "Link to speaker: ${link:-none}"
+# Sets HCI, ADAPTER and DEVICE. Every speaker operation goes through $DEVICE,
+# which lives under the dongle, so nothing can land on the onboard radio.
+use_dongle() {
+  HCI=$(find_dongle) || return 1
+  ADAPTER="/org/bluez/$HCI"
+  DEVICE="$ADAPTER/dev_${SPEAKER_MAC//:/_}"
 }
 
-# Make sure the dongle is powered.
-# (This used to restart PulseAudio, reload its Bluetooth module, and unload/reload
-# the btusb driver via sudo. Removed Nov 2026: the backend's NoNewPrivileges always
-# blocked sudo, and if it had ever run it would have cut all audio and taken down
-# BOTH radios, Govee sensors included.)
-initialize_bluetooth() {
-  echo "Initializing Bluetooth controller..."
-  btctl power on > /dev/null
+prop() { busctl get-property org.bluez "$1" "$2" "$3" 2>/dev/null | awk '{print $2}'; }
+dongle_powered() { [ "$(prop "$ADAPTER" org.bluez.Adapter1 Powered)" = "true" ]; }
+speaker_paired() { [ "$(prop "$DEVICE" org.bluez.Device1 Paired)" = "true" ]; }
+speaker_connected() { [ "$(prop "$DEVICE" org.bluez.Device1 Connected)" = "true" ]; }
+
+power_on_dongle() {
+  dongle_powered && return 0
+  busctl set-property org.bluez "$ADAPTER" org.bluez.Adapter1 Powered b true 2>/dev/null
   sleep 1
+  dongle_powered
 }
 
-# Function to attempt speaker wake-up (similar to how phones wake them)
-wakeup_speakers() {
-  echo "Attempting to wake up speakers from deep sleep..."
+# --- What the speaker is doing right now ---
 
-  # Start scanning (broadcast wake-up signals)
-  echo "Beginning active Bluetooth scan..."
-  btctl scan on > /dev/null
-  sleep 12  # Longer scan to ensure wake signals are broadcast
+has_sink() { pactl list short sinks 2>/dev/null | grep -q "$SPEAKER_SINK"; }
 
-  # Send direct connection attempts (even if they fail, they help wake the device)
-  echo "Sending wake-up signals to speakers..."
-  for i in {1..3}; do
-    connect_playback > /dev/null
-    sleep 5
-  done
-
-  # Stop scanning
-  btctl scan off > /dev/null
-
-  # Final "poke" to ensure device is awake
-  btctl info $SPEAKER_MAC > /dev/null
-
-  echo "Wake-up sequence completed"
-  sleep 2
+# The dongle's links to the speaker: ACL = classic (can carry audio),
+# LE = low energy (can't), both, or none.
+link_type() {
+  local lines t=""
+  lines=$(hcitool -i "$HCI" con 2>/dev/null | grep "$SPEAKER_MAC")
+  echo "$lines" | grep -q " ACL " && t="ACL"
+  echo "$lines" | grep -q " LE " && t="${t:+$t+}LE"
+  echo "${t:-none}"
 }
 
-# Does the speaker's audio sink exist? (An idle sink suspends itself after ~5s -
-# that is still ready; PulseAudio resumes it on demand.)
-check_audio_sink_exists() {
-  pactl list short sinks 2>/dev/null | grep -q "$SPEAKER_SINK"
+# Who started the classic link: CENTRAL = Monty did, PERIPHERAL = the speaker did.
+link_role() {
+  hcitool -i "$HCI" con 2>/dev/null | grep " ACL $SPEAKER_MAC" |
+    grep -oE 'lm (CENTRAL|PERIPHERAL|MASTER|SLAVE)' | awk '{print $2}' | head -1
 }
 
-# Function to check connection status
-check_connection() {
-  if btctl info $SPEAKER_MAC | grep -q "Connected: yes"; then
-    return 0  # Connected
+codec() { pactl send-message "$SPEAKER_CARD" get-codec 2>/dev/null | tr -d '"'; }
+
+want_hifi() {
+  local c; c=$(codec)
+  [ -n "$c" ] && [ "$c" != "$PREFERRED_CODEC" ] &&
+    pactl send-message "$SPEAKER_CARD" list-codecs 2>/dev/null | grep -q "\"$PREFERRED_CODEC\""
+}
+
+# --- Paging: one request to BlueZ at a time, and let it finish ---
+
+PAGE_PID=""
+PAGES=0
+PAGE_OUT=$(mktemp -t bt-page.XXXXXX 2>/dev/null)
+cleanup() {
+  [ -n "$PAGE_PID" ] && kill "$PAGE_PID" 2>/dev/null
+  [ -n "$PAGE_OUT" ] && rm -f "$PAGE_OUT"
+}
+trap cleanup EXIT
+
+# The page runs in the background, so the speaker can be watched every second
+# while BlueZ works. Its reply timeout is generous: once (Nov 21 noon) BlueZ took
+# more than 20 s to answer. 45 s covers the kernel's 40 s connection timeout.
+# Giving up on the reply doesn't stop BlueZ, and a later page just gets "InProgress".
+PAGE_TIMEOUT=45
+start_page() {
+  local ms_left=$(( BUDGET * 1000 - $(elapsed_ms) ))
+  [ "$ms_left" -lt $((PAGE_MIN_LEFT * 1000)) ] && return 1
+  [ "$ms_left" -gt $((PAGE_TIMEOUT * 1000)) ] && ms_left=$((PAGE_TIMEOUT * 1000))
+  : > "$PAGE_OUT"
+  dbus-send --system --print-reply --reply-timeout="$ms_left" --dest=org.bluez \
+    "$DEVICE" org.bluez.Device1.ConnectProfile string:"$A2DP_SINK_UUID" > "$PAGE_OUT" 2>&1 &
+  PAGE_PID=$!
+  PAGES=$((PAGES + 1))
+  log "Page $PAGES: asking the speaker for playback"
+}
+
+page_running() { [ -n "$PAGE_PID" ] && kill -0 "$PAGE_PID" 2>/dev/null; }
+
+# BlueZ's answer, short: "connected", or the error (Failed: Host is down, InProgress...).
+# Only for the log. A "connected" answer is not proof of audio (Nov 21 21:56), so
+# decisions are made only from the sink and the link.
+page_answer() {
+  if grep -q "method return" "$PAGE_OUT"; then
+    echo "connected"
   else
-    return 1  # Not connected
+    grep -m1 -oE 'Error [^ ]+.*' "$PAGE_OUT" |
+      sed -E 's/^Error org\.(bluez|freedesktop\.DBus)\.Error\.//' | cut -c1-80 | grep . || echo "no answer"
   fi
 }
 
-# Function to check if device is available
-check_device_available() {
-  if btctl info $SPEAKER_MAC | grep -q "Device $SPEAKER_MAC not available"; then
-    return 1  # Not available
-  else
-    return 0  # Available
-  fi
+disconnect_speaker() {
+  dbus-send --system --print-reply --reply-timeout=10000 --dest=org.bluez \
+    "$DEVICE" org.bluez.Device1.Disconnect > /dev/null 2>&1
 }
 
-# Wait for PulseAudio to create the speaker's sink after the playback profile
-# connects. Returns 0 once it has been there SINK_SETTLE seconds in a row, or 2 if
-# it never appears (stuck - the backend's recovery takes over).
-wait_for_audio_sink() {
-  local seen=0
-  for i in $(seq 1 $SINK_TIMEOUT); do
-    if check_audio_sink_exists; then
-      seen=$((seen + 1))
-      debug_log "Sink seen ($seen/$SINK_SETTLE) after ${i}s"
-      [ $seen -ge $SINK_SETTLE ] && return 0
-    else
-      seen=0
+# --- connect ---
+
+do_connect() {
+  echo "Connecting to $SPEAKER_NAME..."
+  if [ -z "$PAGE_OUT" ]; then
+    echo "❌ Couldn't create a temp file for BlueZ's answers"
+    exit 3
+  fi
+  # Give a freshly restarted bluetoothd up to 10 s to bring the dongle back
+  local tries=0
+  until use_dongle && power_on_dongle && speaker_paired; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 10 ]; then
+      if [ -z "$HCI" ]; then
+        echo "❌ Monty's USB Bluetooth dongle ($DONGLE_MAC) isn't available - is it plugged in?"
+      elif ! dongle_powered; then
+        echo "❌ Couldn't power on Monty's USB Bluetooth dongle ($HCI)"
+      else
+        echo "❌ The speaker isn't paired with Monty's USB Bluetooth dongle ($DONGLE_MAC)"
+      fi
+      exit 3
     fi
+    HCI=""
     sleep 1
   done
-  echo "❌ Failed to establish audio sink (playback profile connected, no audio after ${SINK_TIMEOUT}s)"
-  link_report
-  return 2
-}
+  log "Using the USB dongle ($HCI); will keep trying for ${BUDGET}s"
 
-# Monty's role on the speaker link: CENTRAL (Monty started it) or PERIPHERAL (the speaker did)
-link_role() {
-  hcitool con 2>/dev/null | grep "$SPEAKER_MAC" | grep -oE 'lm (CENTRAL|PERIPHERAL|MASTER|SLAVE)' | awk '{print $2}' | head -1
-}
+  local now link last_link="" link_since="" sink_since="" settle=$SETTLE
+  local deadline=$((BUDGET * 1000)) answered_at=-100000 dropped_at=-100000
+  local heard=0 sinks=0 drops=0 codec_tried=0 switching=0 grace_until=0 stuck_done=0 ans
+  while :; do
+    now=$(elapsed_ms)
 
-# After a cold start the speaker often drops Monty's link and reconnects on its own,
-# leaving the speaker in charge (Monty PERIPHERAL). Speaker-led links have measured
-# weaker (2 of 2: Oct 31 chop, Nov 2 aptX HD fallback), so reconnect once from
-# Monty's side before reporting ready - before any music has started.
-monty_leads_link() {
-  case "$(link_role)" in
-    PERIPHERAL|SLAVE) ;;
-    *) return 0 ;;
-  esac
-  echo "Speaker-led link - reconnecting from Monty's side..."
-  btctl disconnect $SPEAKER_MAC > /dev/null
-  sleep 2
-  if connect_playback && wait_for_audio_sink; then
-    echo "Link role now: $(link_role)"
-    return 0
-  fi
-  # Couldn't take the lead - don't give up on audio the speaker had working
-  echo "Could not reconnect from Monty's side - waiting for the speaker to reconnect"
-  wait_for_audio_sink || exit 2
-  echo "Link role now: $(link_role)"
-}
+    # BlueZ finished the last page
+    if [ -n "$PAGE_PID" ] && ! page_running; then
+      wait "$PAGE_PID" 2>/dev/null
+      PAGE_PID=""
+      ans=$(page_answer)
+      log "BlueZ answered page $PAGES: $ans"
+      answered_at=$now
+      case $ans in
+        connected|*InProgress*|*AlreadyConnected*|*busy*) heard=1 ;;
+      esac
+    fi
 
-# BlueZ remembers the last-used audio endpoint per device and reuses it on reconnect,
-# so one fallback to SBC by the backend's link monitor would otherwise stick for good
-# (seen Nov 2 2026). Ask for the best codec on every fresh connect, before any music;
-# the monitor falls back again if this particular link can't keep up.
-prefer_hifi_codec() {
-  local card="/card/bluez_card.${SPEAKER_MAC//:/_}/bluez" codec
-  codec=$(pactl send-message "$card" get-codec 2>/dev/null | tr -d '"')
-  if [ -z "$codec" ] || [ "$codec" = "$PREFERRED_CODEC" ]; then
-    return 0
+    link=$(link_type)
+    if [ "$link" != "$last_link" ]; then
+      case $link in
+        ACL*) log "Link to speaker: $link (Monty is $(link_role))" ;;
+        *) log "Link to speaker: $link" ;;
+      esac
+      last_link=$link
+    fi
+    case $link in
+      ACL*) [ -z "$link_since" ] && link_since=$now; heard=1 ;;
+      *) link_since="" ;;
+    esac
+    [ "$link" = "LE" ] && heard=1   # awake enough to talk, though LE can't carry audio
+
+    if has_sink; then
+      heard=1
+      switching=0
+      if [ -z "$sink_since" ]; then
+        sink_since=$now
+        sinks=$((sinks + 1))
+        log "Audio sink appeared (codec $(codec))"
+      fi
+      if [ $((now - sink_since)) -ge $((settle * 1000)) ]; then
+        if [ "$PREFER_HIFI" = 1 ] && [ "$codec_tried" = 0 ] && want_hifi; then
+          # Only now, with the speaker's drop window long past: the one time a switch
+          # was tried 4 s after the sink appeared (Nov 21 noon), the sink died.
+          codec_tried=1
+          if [ $((deadline - now)) -lt $((CODEC_ROOM * 1000)) ]; then
+            log "Audio held ${settle}s on $(codec) - no time left to ask for $PREFERRED_CODEC"
+          else
+            log "Audio held ${settle}s on $(codec) - asking for $PREFERRED_CODEC"
+            if pactl send-message "$SPEAKER_CARD" switch-codec "\"$PREFERRED_CODEC\"" > /dev/null 2>&1; then
+              sink_since=""
+              settle=$CODEC_SETTLE
+              switching=1   # the switch recreates the sink; give it 8 s before calling it a drop
+              grace_until=$((now + 8000))
+              sleep 1
+              continue
+            fi
+            log "Codec switch refused - staying on $(codec)"
+          fi
+        fi
+        log "Audio held ${settle}s - ready (codec $(codec), Monty is $(link_role), $PAGES page(s))"
+        echo "✅ Success! Audio sink is ready for playback"
+        exit 0
+      fi
+    elif [ "$switching" = 1 ] && [ "$now" -lt "$grace_until" ]; then
+      :   # codec switch in progress
+    else
+      if [ "$switching" = 1 ]; then
+        switching=0
+        log "Audio didn't come back after the codec switch"
+        settle=$SETTLE
+        dropped_at=$now
+      fi
+      if [ -n "$sink_since" ]; then
+        drops=$((drops + 1))
+        log "Audio sink dropped after $(((now - sink_since) / 1000))s"
+        sink_since=""
+        settle=$SETTLE
+        dropped_at=$now
+      fi
+      if [ -n "$link_since" ] && [ "$stuck_done" = 0 ] && [ $((now - link_since)) -ge $((LINK_STUCK * 1000)) ]; then
+        stuck_done=1
+        log "Classic link up ${LINK_STUCK}s with no audio (leaving it alone)"
+      fi
+      # Page again in the original's rhythm. A classic link with no audio gets
+      # LINK_NO_AUDIO s for BlueZ and the speaker to set audio up on their own.
+      if ! page_running &&
+         [ $((now - answered_at)) -ge $((REPAGE_GAP * 1000)) ] &&
+         [ $((now - dropped_at)) -ge $((DROP_GAP * 1000)) ] &&
+         { [ -z "$link_since" ] || [ $((now - link_since)) -ge $((LINK_NO_AUDIO * 1000)) ]; }; then
+        start_page
+      fi
+    fi
+
+    # Out of time: stop, unless the audio is up and still settling (it gets SETTLE s)
+    [ "$(elapsed_ms)" -ge "$deadline" ] && [ -z "$sink_since" ] && break
+    sleep 1
+  done
+
+  if page_running; then
+    log "BlueZ still hadn't answered page $PAGES"
   fi
-  if ! pactl send-message "$card" list-codecs 2>/dev/null | grep -q "\"$PREFERRED_CODEC\""; then
-    return 0  # this speaker doesn't offer it
+  log "Out of time: $PAGES page(s), audio appeared $sinks time(s), dropped $drops time(s), link now $(link_type)"
+  if [ "$heard" = 1 ]; then
+    echo "❌ The speakers answered, but their audio never held"
+    exit 2
   fi
-  echo "Switching codec $codec -> $PREFERRED_CODEC..."
-  if ! pactl send-message "$card" switch-codec "\"$PREFERRED_CODEC\"" > /dev/null 2>&1; then
-    echo "Codec switch failed - staying on $codec"
-    return 0
-  fi
-  wait_for_audio_sink || exit 2  # the switch recreates the sink
-  echo "Codec now: $(pactl send-message "$card" get-codec 2>/dev/null | tr -d '"')"
+  echo "❌ The speakers never answered (off, not set to Bluetooth, or out of range)"
+  exit 1
 }
 
 case "$ACTION" in
   connect)
-    echo "Connecting to $SPEAKER_NAME..."
-    initialize_bluetooth
-
-    # Check if device is available first
-    if ! check_device_available; then
-      echo "Device not available, attempting wake-up sequence..."
-      wakeup_speakers
-    fi
-
-    # Already playing to the speaker? Nothing to do.
-    if check_audio_sink_exists; then
-      echo "✅ Success! Speaker audio already ready for playback"
-      exit 0
-    fi
-
-    # "Connected" means the playback profile connected - never just "Connected: yes"
-    # from bluetoothctl, which any link (even one that can't carry audio) satisfies.
-    for attempt in $(seq 1 $CONNECT_ATTEMPTS); do
-      echo "Connecting playback to speakers... (attempt $attempt/$CONNECT_ATTEMPTS)"
-      connect_playback
-      case $? in
-        0)
-          echo "Playback connected, waiting for audio sink..."
-          wait_for_audio_sink || exit 2
-          monty_leads_link
-          prefer_hifi_codec
-          echo "✅ Success! Audio sink is ready for playback"
-          exit 0
-          ;;
-        2)
-          echo "❌ BlueZ is stuck (busy) - needs a reset"
-          link_report
-          exit 2
-          ;;
-      esac
-      [ $attempt -lt $CONNECT_ATTEMPTS ] && sleep 3
-    done
-
-    echo "❌ Failed to connect to speakers (asleep, off, or out of range)"
-    link_report
-    echo "Suggestions:"
-    echo "  1. Check if speakers are powered on and set to Bluetooth"
-    echo "  2. Try running: $0 wakeup"
-    exit 1
+    do_connect
     ;;
 
   init)
-    initialize_bluetooth
-    echo "Bluetooth subsystems initialized."
-    exit 0
+    if use_dongle && power_on_dongle; then
+      echo "Bluetooth subsystems initialized (USB dongle $HCI is on)."
+      exit 0
+    fi
+    echo "❌ Monty's USB Bluetooth dongle ($DONGLE_MAC) isn't available"
+    exit 3
     ;;
 
   wakeup)
-    initialize_bluetooth
-    wakeup_speakers
+    # One page and its answer (the API has a wakeup call; the app doesn't use it)
+    use_dongle || { echo "❌ USB Bluetooth dongle ($DONGLE_MAC) not found"; exit 3; }
+    [ -n "$PAGE_OUT" ] || { echo "❌ Couldn't create a temp file for BlueZ's answers"; exit 3; }
+    BUDGET=25
+    start_page
+    while page_running; do sleep 1; done
+    log "BlueZ answered: $(page_answer)"
     echo "Wake-up sequence completed. Try connecting now."
     exit 0
     ;;
 
   disconnect)
     echo "Disconnecting from $SPEAKER_NAME..."
-    btctl disconnect $SPEAKER_MAC
+    use_dongle || { echo "❌ USB Bluetooth dongle ($DONGLE_MAC) not found"; exit 3; }
+    disconnect_speaker
     exit 0
     ;;
 
   status)
+    # BluetoothService reads these exact phrases
     echo "Checking connection status..."
-    if check_connection; then
+    if use_dongle && speaker_connected; then
       echo "Speakers are connected"
-
-      if check_audio_sink_exists; then
+      if has_sink; then
         echo "Audio sink exists and is ready for playback"
         exit 0
-      else
-        echo "No audio sink detected"
-        exit 3
       fi
-    else
-      echo "Speakers are not connected"
-      exit 1
+      echo "No audio sink detected"
+      exit 3
     fi
+    echo "Speakers are not connected"
+    exit 1
     ;;
 
   debug)
-    echo "Showing Bluetooth and audio system debug information..."
-    DEBUG_FLAG="debug"
-
-    # Bluetooth system status
-    echo "Bluetooth service status:"
-    systemctl status bluetooth | grep Active
-
-    # PulseAudio status
-    echo "PulseAudio status:"
-    if pgrep -f "pulseaudio.*--system" > /dev/null; then
-      echo "PulseAudio is running in system mode"
-    elif [ -S /var/run/pulse/native ]; then
-      echo "PulseAudio is running in system mode (socket detected)"
+    echo "Bluetooth service: $(systemctl is-active bluetooth)"
+    echo "Radios:"
+    for p in $(busctl --list tree org.bluez 2>/dev/null | grep -E '^/org/bluez/hci[0-9]+$'); do
+      echo "  ${p##*/} $(busctl get-property org.bluez "$p" org.bluez.Adapter1 Address 2>/dev/null | awk -F'"' '{print $2}') powered=$(prop "$p" org.bluez.Adapter1 Powered)"
+    done
+    if ! use_dongle; then
+      echo "USB dongle $DONGLE_MAC: NOT FOUND"
+      exit 0
+    fi
+    echo "USB dongle: $HCI ($DONGLE_MAC)"
+    echo "Speaker on the dongle: paired=$(prop "$DEVICE" org.bluez.Device1 Paired) bonded=$(prop "$DEVICE" org.bluez.Device1 Bonded) trusted=$(prop "$DEVICE" org.bluez.Device1 Trusted) connected=$(prop "$DEVICE" org.bluez.Device1 Connected)"
+    echo "Link: $(link_type) $(link_role)"
+    if has_sink; then
+      echo "Audio sink: yes ($SPEAKER_SINK, codec $(codec))"
     else
-      echo "PulseAudio is NOT running"
+      echo "Audio sink: no"
     fi
-
-    # Device status
-    echo "Speaker device status:"
-    check_device_available && echo "Device is available" || echo "Device is NOT available"
-
-    # Connection status
-    echo "Connection status:"
-    check_connection && echo "Connected to speakers" || echo "NOT connected to speakers"
-    link_report
-
-    # Audio sink status
-    echo "Audio sink status:"
-    check_audio_sink_exists && echo "Audio sink exists" || echo "Audio sink does NOT exist"
-
-    # Show state if sink exists
-    if check_audio_sink_exists; then
-      echo "Sink state:"
-      pactl list sinks | grep -A 3 "$SPEAKER_SINK" | grep -E "State:|Name:|Available:"
+    if pgrep -f "pulseaudio.*--system" > /dev/null || [ -S /var/run/pulse/native ]; then
+      echo "PulseAudio: running (system mode)"
+    else
+      echo "PulseAudio: NOT running"
     fi
-
     exit 0
     ;;
 
   *)
-    echo "Usage: $0 {connect|disconnect|status|init|wakeup|debug} [debug]"
+    echo "Usage: $0 {connect|disconnect|status|init|wakeup|debug}"
     echo
-    echo "Commands:"
-    echo "  connect     - Connect to $SPEAKER_NAME speakers"
-    echo "  disconnect  - Disconnect from speakers"
+    echo "  connect     - Connect to the $SPEAKER_NAME and wait until their audio holds"
+    echo "  disconnect  - Disconnect from the speakers"
     echo "  status      - Show current connection status"
-    echo "  init        - Make sure the Bluetooth dongle is powered on"
-    echo "  wakeup      - Just attempt to wake up speakers without connecting"
-    echo "  debug       - Show detailed debug information about Bluetooth and audio status"
-    echo
-    echo "Options:"
-    echo "  debug       - Add this as a second parameter to show debug info (e.g., '$0 connect debug')"
+    echo "  init        - Make sure the USB Bluetooth dongle is powered on"
+    echo "  wakeup      - Page the speakers once, without waiting for audio"
+    echo "  debug       - Show Bluetooth and audio details"
     exit 1
     ;;
 esac
