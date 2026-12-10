@@ -15,6 +15,10 @@
 const logger = require('./logger').getModuleLogger('upgrade-router');
 
 const handlers = new Map();
+// Every upgraded (WebSocket) socket still open. server.close() waits for these,
+// and the HTTP server no longer manages them (closeAllConnections() can't reach
+// them), so shutdown closes them through closeAll().
+const sockets = new Set();
 let attached = false;
 
 function pathnameOf(url = '') {
@@ -32,6 +36,8 @@ function attach(server) {
       socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
       return;
     }
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
     try {
       handler(req, socket, head);
     } catch (err) {
@@ -46,4 +52,12 @@ function register(path, handler) {
   handlers.set(path, handler);
 }
 
-module.exports = { attach, register };
+// Close every open WebSocket (for shutdown). The pages reconnect on their own.
+// Returns how many were open.
+function closeAll() {
+  const open = sockets.size;
+  for (const socket of sockets) socket.destroy();
+  return open;
+}
+
+module.exports = { attach, register, closeAll };

@@ -1027,6 +1027,11 @@ function gracefulShutdown(signal) {
     logger.logger.info('Shutdown complete, exiting process');
     process.exit(0);
   });
+
+  // An open WebSocket (Pianobar page, camera live view) keeps server.close() waiting until
+  // the timeout above, so close them; the pages reconnect to the next process.
+  const openSockets = require('./utils/UpgradeRouter').closeAll();
+  if (openSockets) logger.logger.info(`Closed ${openSockets} WebSocket connection(s)`);
 }
 
 // Register signal handlers for graceful shutdown
