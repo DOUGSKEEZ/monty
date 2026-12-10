@@ -507,7 +507,7 @@
       "get": {
         "tags": ["Weather"],
         "summary": "Get current weather",
-        "description": "From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes by default). If One Call fails, the last data is returned; with nothing cached the answer is 500, because the fallback to OpenWeatherMap's older API fails before it makes its request.",
+        "description": "From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes by default). If One Call fails, the last data is returned. With nothing cached, OpenWeatherMap's older current-weather API is asked instead, looked up by `weather.city` rather than the coordinates; that answer has no `uvIndex`, `dewPoint` or `currentTime`. The answer is 500 only if both fail.",
         "parameters": [
           {
             "name": "refresh",
@@ -533,7 +533,7 @@
             }
           },
           "500": {
-            "description": "OpenWeatherMap failed with nothing cached, or an unexpected error",
+            "description": "Both OpenWeatherMap APIs failed with nothing cached, or an unexpected error",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
@@ -5725,14 +5725,14 @@
       },
       "WeatherCurrent": {
         "type": "object",
-        "description": "Current conditions from One Call, in the configured units (`weather.units`; imperial gives °F and mph)",
-        "required": ["location", "temperature", "weather", "humidity", "pressure", "wind", "cloudiness", "uvIndex", "dewPoint", "currentTime", "lastUpdated"],
+        "description": "Current conditions from One Call, or from the older current-weather API when One Call fails with nothing cached, in the configured units (`weather.units`; imperial gives °F and mph)",
+        "required": ["location", "temperature", "weather", "humidity", "pressure", "wind", "cloudiness", "lastUpdated"],
         "properties": {
           "location": {
             "type": "object",
             "required": ["name", "country"],
             "properties": {
-              "name": { "type": "string", "description": "`weather.city` from the settings", "example": "ExampleCity" },
+              "name": { "type": "string", "description": "`weather.city` from the settings (older API: the city name OpenWeatherMap returns)", "example": "ExampleCity" },
               "country": { "type": "string", "description": "Always `US`", "example": "US" }
             }
           },
@@ -5757,10 +5757,10 @@
           },
           "cloudiness": { "type": "number", "description": "Percent" },
           "visibility": { "type": "number", "description": "Metres. Absent when OpenWeatherMap gives none" },
-          "uvIndex": { "type": "number" },
-          "dewPoint": { "type": "number" },
-          "currentTime": { "type": "string", "description": "When OpenWeatherMap measured it: local time, with no zone", "example": "2026-12-10T01:00:00.000" },
-          "lastUpdated": { "type": "string", "description": "When the data was fetched: local time, with no zone", "example": "2026-12-10T01:04:12.345" }
+          "uvIndex": { "type": "number", "description": "One Call only" },
+          "dewPoint": { "type": "number", "description": "One Call only" },
+          "currentTime": { "type": "string", "description": "When OpenWeatherMap measured it: local time, with no zone. One Call only", "example": "2026-12-10T01:00:00.000" },
+          "lastUpdated": { "type": "string", "description": "When the data was fetched: local time, with no zone (older API: UTC, ending in `Z`)", "example": "2026-12-10T01:04:12.345" }
         }
       },
       "WeatherCondition": {

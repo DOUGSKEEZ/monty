@@ -701,7 +701,7 @@ Weather data and forecasts
 
 **Get current weather**
 
-From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes by default). If One Call fails, the last data is returned; with nothing cached the answer is 500, because the fallback to OpenWeatherMap's older API fails before it makes its request.
+From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes by default). If One Call fails, the last data is returned. With nothing cached, OpenWeatherMap's older current-weather API is asked instead, looked up by `weather.city` rather than the coordinates; that answer has no `uvIndex`, `dewPoint` or `currentTime`. The answer is 500 only if both fail.
 
 **Parameters**
 
@@ -714,7 +714,7 @@ From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes
 | Code | Description |
 | --- | --- |
 | 200 | Current weather |
-| 500 | OpenWeatherMap failed with nothing cached, or an unexpected error |
+| 500 | Both OpenWeatherMap APIs failed with nothing cached, or an unexpected error |
 
 **200** response:
 
@@ -723,9 +723,9 @@ From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `success` | boolean | yes | Example: `true`. |
-| `data` | object · WeatherCurrent | yes | Current conditions from One Call, in the configured units (`weather.units`; imperial gives °F and mph) |
+| `data` | object · WeatherCurrent | yes | Current conditions from One Call, or from the older current-weather API when One Call fails with nothing cached, in the configured units (`weather.units`; imperial gives °F and mph) |
 | `data.location` | object | yes |  |
-| `data.location.name` | string | yes | `weather.city` from the settings. Example: `ExampleCity`. |
+| `data.location.name` | string | yes | `weather.city` from the settings (older API: the city name OpenWeatherMap returns). Example: `ExampleCity`. |
 | `data.location.country` | string | yes | Always `US`. Example: `US`. |
 | `data.temperature` | object | yes |  |
 | `data.temperature.current` | integer | yes | Example: `21`. |
@@ -741,10 +741,10 @@ From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes
 | `data.wind.direction` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
 | `data.cloudiness` | number | yes | Percent |
 | `data.visibility` | number | no | Metres. Absent when OpenWeatherMap gives none |
-| `data.uvIndex` | number | yes |  |
-| `data.dewPoint` | number | yes |  |
-| `data.currentTime` | string | yes | When OpenWeatherMap measured it: local time, with no zone. Example: `2026-12-10T01:00:00.000`. |
-| `data.lastUpdated` | string | yes | When the data was fetched: local time, with no zone. Example: `2026-12-10T01:04:12.345`. |
+| `data.uvIndex` | number | no | One Call only |
+| `data.dewPoint` | number | no | One Call only |
+| `data.currentTime` | string | no | When OpenWeatherMap measured it: local time, with no zone. One Call only. Example: `2026-12-10T01:00:00.000`. |
+| `data.lastUpdated` | string | yes | When the data was fetched: local time, with no zone (older API: UTC, ending in `Z`). Example: `2026-12-10T01:04:12.345`. |
 
 **500** response:
 
@@ -6702,9 +6702,9 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| (body) | object |  | Current conditions from One Call, in the configured units (`weather.units`; imperial gives °F and mph) |
+| (body) | object |  | Current conditions from One Call, or from the older current-weather API when One Call fails with nothing cached, in the configured units (`weather.units`; imperial gives °F and mph) |
 | `location` | object | yes |  |
-| `location.name` | string | yes | `weather.city` from the settings. Example: `ExampleCity`. |
+| `location.name` | string | yes | `weather.city` from the settings (older API: the city name OpenWeatherMap returns). Example: `ExampleCity`. |
 | `location.country` | string | yes | Always `US`. Example: `US`. |
 | `temperature` | object | yes |  |
 | `temperature.current` | integer | yes | Example: `21`. |
@@ -6720,10 +6720,10 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 | `wind.direction` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
 | `cloudiness` | number | yes | Percent |
 | `visibility` | number | no | Metres. Absent when OpenWeatherMap gives none |
-| `uvIndex` | number | yes |  |
-| `dewPoint` | number | yes |  |
-| `currentTime` | string | yes | When OpenWeatherMap measured it: local time, with no zone. Example: `2026-12-10T01:00:00.000`. |
-| `lastUpdated` | string | yes | When the data was fetched: local time, with no zone. Example: `2026-12-10T01:04:12.345`. |
+| `uvIndex` | number | no | One Call only |
+| `dewPoint` | number | no | One Call only |
+| `currentTime` | string | no | When OpenWeatherMap measured it: local time, with no zone. One Call only. Example: `2026-12-10T01:00:00.000`. |
+| `lastUpdated` | string | yes | When the data was fetched: local time, with no zone (older API: UTC, ending in `Z`). Example: `2026-12-10T01:04:12.345`. |
 
 ### WeatherCondition
 

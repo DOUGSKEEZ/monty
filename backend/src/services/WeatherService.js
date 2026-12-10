@@ -123,6 +123,8 @@ class WeatherService extends IWeatherService {
    * @returns {Promise<Object>} Current weather information
    */
   async getCurrentWeather(forceRefresh = false) {
+    const trigger = forceRefresh ? TRIGGER_TYPES.MANUAL : TRIGGER_TYPES.SCHEDULED;
+
     // Use One Call API if enabled
     if (this.useOneCallAPI) {
       try {
@@ -131,7 +133,6 @@ class WeatherService extends IWeatherService {
         await this.getOneCallData(forceRefresh);
         return this.cache.current;
       } catch (error) {
-        const trigger = forceRefresh ? TRIGGER_TYPES.MANUAL : TRIGGER_TYPES.SCHEDULED;
         this.logger.warn('One Call API failed, falling back to legacy API', {
           action: LOG_ACTIONS.WEATHER.ERROR,
           error: error.message,
@@ -772,13 +773,14 @@ class WeatherService extends IWeatherService {
       },
       weather: {
         icon: data.weather[0].icon,
-        description: data.weather[0].description
+        description: data.weather[0].description,
+        main: data.weather[0].main
       },
       humidity: data.main.humidity,
       pressure: data.main.pressure,
       wind: {
         speed: data.wind.speed,
-        direction: data.wind.deg
+        direction: data.wind.deg || 0
       },
       cloudiness: data.clouds.all,
       visibility: data.visibility,
