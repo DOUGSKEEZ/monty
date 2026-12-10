@@ -49,7 +49,7 @@
     },
     {
       "name": "Cameras",
-      "description": "Read-only access to the camera system: cameras, health, battery, events, clips and recordings"
+      "description": "Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages."
     },
     {
       "name": "State",
@@ -2084,13 +2084,15 @@
       "post": {
         "tags": ["Bluetooth"],
         "summary": "Initialize Bluetooth",
-        "description": "Initialize Bluetooth subsystems",
+        "description": "Runs the Bluetooth script's `init` step. Answers 200 whether or not it worked: check `success`.",
         "responses": {
           "200": {
-            "description": "Bluetooth initialized"
+            "description": "Init ran",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BluetoothResult" } } }
           },
           "500": {
-            "description": "Initialization failed"
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
           }
         }
       }
@@ -2098,18 +2100,15 @@
     "/api/bluetooth/connect": {
       "post": {
         "tags": ["Bluetooth"],
-        "summary": "Connect to Bluetooth speakers",
-        "description": "Connect to configured Bluetooth speakers",
+        "summary": "Connect the speakers",
+        "description": "Runs the Bluetooth script's connect step. A connect within 10 seconds of the last, or while one is running, is refused with 200 and an `error` code; one during a stuck-link recovery is refused with 500 and `RECOVERY_IN_PROGRESS`.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
-                  "forceWakeup": {
-                    "type": "boolean",
-                    "description": "Force speaker wakeup before connection"
-                  }
+                  "forceWakeup": { "type": "boolean", "description": "Wake the speakers first; only `true` counts" }
                 }
               }
             }
@@ -2117,10 +2116,12 @@
         },
         "responses": {
           "200": {
-            "description": "Connection successful or already connected"
+            "description": "Connected, or refused with `CONNECTION_IN_PROGRESS` or `TOO_SOON`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BluetoothConnectResult" } } }
           },
           "500": {
-            "description": "Connection failed"
+            "description": "The connect failed (any other `error`), or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BluetoothConnectResult" } } }
           }
         }
       }
@@ -2128,14 +2129,127 @@
     "/api/bluetooth/disconnect": {
       "post": {
         "tags": ["Bluetooth"],
-        "summary": "Disconnect from Bluetooth speakers",
-        "description": "Disconnect from Bluetooth speakers",
+        "summary": "Disconnect the speakers",
         "responses": {
           "200": {
-            "description": "Disconnected successfully"
+            "description": "Disconnected",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BluetoothResult" } } }
           },
           "500": {
-            "description": "Disconnect failed"
+            "description": "The disconnect failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BluetoothResult" } } }
+          }
+        }
+      }
+    },
+    "/api/bluetooth/keep-connected": {
+      "get": {
+        "tags": ["Bluetooth"],
+        "summary": "Keep-connected setting",
+        "description": "Whether the speakers are kept connected when nothing is playing (`music.keepConnected` in config.json).",
+        "responses": {
+          "200": {
+            "description": "Setting",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/KeepConnected" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Bluetooth"],
+        "summary": "Change the keep-connected setting",
+        "description": "Saves `music.keepConnected` in config.json. On: cancels any pending auto-disconnect and starts the keepalive. Off: stops the keepalive and, if Pianobar isn't running, starts the auto-disconnect timer.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["enabled"],
+                "properties": {
+                  "enabled": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/KeepConnected" } } }
+          },
+          "400": {
+            "description": "`enabled` isn't a boolean",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/bluetooth/link-health": {
+      "get": {
+        "tags": ["Bluetooth"],
+        "summary": "Bluetooth link health",
+        "description": "The audio link's current codec and its recent problems: falls back from aptX to SBC, and stuck-link recoveries. The frontend polls this for its link toast.",
+        "responses": {
+          "200": {
+            "description": "Link health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "monitoring", "current", "events", "recovering"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "monitoring": { "type": "boolean", "description": "The link monitor is running (while audio plays)" },
+                    "current": {
+                      "type": "object",
+                      "nullable": true,
+                      "description": "The last stream monitored; null before the first",
+                      "required": ["codec", "hci", "expectedKbps"],
+                      "properties": {
+                        "codec": { "type": "string", "example": "aptx_hd" },
+                        "hci": { "type": "string", "description": "The Bluetooth adapter", "example": "hci0" },
+                        "expectedKbps": { "type": "integer", "description": "The rate the codec needs" }
+                      }
+                    },
+                    "events": {
+                      "type": "array",
+                      "description": "The last 10 link events, oldest first",
+                      "maxItems": 10,
+                      "items": {
+                        "type": "object",
+                        "required": ["timestamp", "type"],
+                        "properties": {
+                          "timestamp": { "type": "string", "format": "date-time" },
+                          "type": { "type": "string", "enum": ["codec-fallback", "recovered", "recovery-failed"] },
+                          "fromCodec": { "type": "string", "description": "codec-fallback only" },
+                          "toCodec": { "type": "string", "enum": ["sbc"], "description": "codec-fallback only" },
+                          "expectedKbps": { "type": "integer", "description": "codec-fallback only" },
+                          "samplesKbps": { "type": "array", "items": { "type": "number" }, "description": "codec-fallback only: the rates measured" },
+                          "hci": { "type": "string", "description": "codec-fallback only" },
+                          "role": { "type": "string", "nullable": true, "description": "codec-fallback only: the adapter's link role" },
+                          "reason": { "type": "string", "enum": ["reversed", "silent", "connect-failed"], "description": "Recoveries only: what was wrong" },
+                          "trigger": { "type": "string", "description": "Recoveries only: `auto` or `user`" },
+                          "rung": { "type": "integer", "nullable": true, "description": "Recoveries only: which step of the recovery ladder ended it" }
+                        }
+                      }
+                    },
+                    "recovering": { "type": "boolean", "description": "A stuck-link recovery is running" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2143,22 +2257,54 @@
     "/api/bluetooth/status": {
       "get": {
         "tags": ["Bluetooth"],
-        "summary": "Get Bluetooth status",
-        "description": "Get current Bluetooth connection status",
+        "summary": "Bluetooth status",
+        "description": "Runs the Bluetooth script's `status` step. Answers 200 even when the check fails; then `error` is set and the connection fields are the last known ones.",
         "parameters": [
-          {
-            "name": "silent",
-            "in": "query",
-            "description": "Silent mode for background polling",
-            "schema": {
-              "type": "string",
-              "enum": ["true", "false"]
-            }
-          }
+          { "name": "silent", "in": "query", "description": "`true` keeps the backend's log quiet, for background polling", "schema": { "type": "string", "enum": ["true", "false"] } },
+          { "name": "background", "in": "query", "description": "Same as `silent`", "schema": { "type": "string", "enum": ["true", "false"] } }
         ],
         "responses": {
           "200": {
-            "description": "Bluetooth status"
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "isConnected", "isAudioReady", "message", "details"],
+                  "properties": {
+                    "success": { "type": "boolean", "description": "Always true" },
+                    "isConnected": { "type": "boolean" },
+                    "isAudioReady": { "type": "boolean", "description": "The speakers' audio sink is ready for playback" },
+                    "audioSinkExists": { "type": "boolean", "description": "Absent when the check failed or the script is missing" },
+                    "linkState": { "type": "string", "enum": ["connecting", "finishing", "connected", "disconnected"], "description": "The live state the UI's Bluetooth button shows; absent when the check failed or the script is missing" },
+                    "message": { "type": "string" },
+                    "error": { "type": "string", "description": "Only when the check failed" },
+                    "details": {
+                      "type": "object",
+                      "required": ["device", "deviceName"],
+                      "properties": {
+                        "stdout": { "type": "string", "description": "The script's output" },
+                        "device": { "type": "string", "description": "The speakers' MAC address", "example": "AA:BB:CC:DD:EE:FF" },
+                        "deviceName": { "type": "string", "example": "Speakers" },
+                        "connectionInProgress": { "type": "boolean" },
+                        "lastConnectionAttempt": { "type": "integer", "description": "Milliseconds since 1970; 0 if none" },
+                        "pianobarIsRunning": { "type": "boolean" },
+                        "autoDisconnectPending": { "type": "boolean" },
+                        "autoDisconnectDelayMinutes": { "type": "number" },
+                        "keepConnected": { "type": "boolean" },
+                        "keepaliveActive": { "type": "boolean" },
+                        "scriptAvailable": { "type": "boolean", "description": "Only when the script is missing (false)" },
+                        "scriptPath": { "type": "string", "description": "Only when the script is missing" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
           }
         }
       }
@@ -2166,14 +2312,16 @@
     "/api/bluetooth/wakeup": {
       "post": {
         "tags": ["Bluetooth"],
-        "summary": "Wake up Bluetooth speakers",
-        "description": "Send wakeup signal to Bluetooth speakers",
+        "summary": "Wake the speakers",
+        "description": "Runs the Bluetooth script's `wakeup` step without connecting (30-second limit).",
         "responses": {
           "200": {
-            "description": "Wakeup signal sent"
+            "description": "Wake-up done",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BluetoothResult" } } }
           },
           "500": {
-            "description": "Wakeup failed"
+            "description": "The wake-up failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BluetoothResult" } } }
           }
         }
       }
@@ -2181,11 +2329,44 @@
     "/api/bluetooth/diagnostics": {
       "get": {
         "tags": ["Bluetooth"],
-        "summary": "Get Bluetooth diagnostics",
-        "description": "Get detailed Bluetooth diagnostic information",
+        "summary": "Bluetooth diagnostics",
+        "description": "Runs the Bluetooth script's `debug` step and checks the system's Bluetooth service and adapters. Answers 200 even when it fails: check `success`.",
         "responses": {
           "200": {
-            "description": "Diagnostic information"
+            "description": "Diagnostics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "error": { "type": "string", "description": "Only on failure; `SCRIPT_NOT_FOUND` when the script is missing" },
+                    "details": {
+                      "type": "object",
+                      "description": "Only on success",
+                      "required": ["stdout", "device", "deviceName", "bluetoothServiceActive", "bluetoothAdapters", "isConnected", "isAudioReady", "connectionInProgress", "lastConnectionAttempt"],
+                      "properties": {
+                        "stdout": { "type": "string", "description": "The script's output" },
+                        "device": { "type": "string", "example": "AA:BB:CC:DD:EE:FF" },
+                        "deviceName": { "type": "string", "example": "Speakers" },
+                        "bluetoothServiceActive": { "type": "boolean" },
+                        "bluetoothAdapters": { "type": "array", "description": "Lines from `bluetoothctl list`", "items": { "type": "string" } },
+                        "isConnected": { "type": "boolean" },
+                        "isAudioReady": { "type": "boolean" },
+                        "connectionInProgress": { "type": "boolean" },
+                        "lastConnectionAttempt": { "type": "integer" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
           }
         }
       }
@@ -2193,21 +2374,52 @@
     "/api/bluetooth/rssi": {
       "get": {
         "tags": ["Bluetooth"],
-        "summary": "Get Bluetooth RSSI",
-        "description": "Get Bluetooth signal strength (RSSI)",
+        "summary": "Speaker signal strength",
+        "description": "The connected speakers' RSSI from `hcitool rssi`. Answers 200 even when it can't be read: check `success`.",
         "parameters": [
-          {
-            "name": "silent",
-            "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": ["true", "false"]
-            }
-          }
+          { "name": "silent", "in": "query", "description": "`true` keeps the backend's log quiet, for background polling", "schema": { "type": "string", "enum": ["true", "false"] } },
+          { "name": "background", "in": "query", "description": "Same as `silent`", "schema": { "type": "string", "enum": ["true", "false"] } }
         ],
         "responses": {
           "200": {
-            "description": "RSSI value"
+            "description": "Signal strength",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "rssi", "connected", "message"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "rssi": { "type": "integer", "nullable": true, "description": "dBm; null when not connected or unreadable", "example": -58 },
+                    "connected": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "error": { "type": "string", "description": "Only when `hcitool` failed" },
+                    "details": {
+                      "type": "object",
+                      "description": "Only when the output couldn't be parsed",
+                      "properties": { "stdout": { "type": "string" } }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "rssi", "message", "error"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "rssi": { "type": "integer", "nullable": true, "description": "Always null" },
+                    "message": { "type": "string" },
+                    "error": { "type": "string" }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2245,6 +2457,51 @@
         "responses": {
           "200": {
             "description": "Pianobar status"
+          }
+        }
+      }
+    },
+    "/api/pianobar/history": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "Songs played this session",
+        "description": "The songs played before the current one in this Pianobar session, oldest first, up to 50. Starts empty with each session. Read from the file the WebSocket service keeps, so it works on a fresh page load or a second device.",
+        "responses": {
+          "200": {
+            "description": "History",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "sessionStartTime", "songs"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "sessionStartTime": { "type": "integer", "nullable": true, "description": "When this Pianobar session started, in milliseconds since 1970; null before the first" },
+                    "songs": {
+                      "type": "array",
+                      "maxItems": 50,
+                      "items": {
+                        "type": "object",
+                        "required": ["title", "artist", "album", "stationName", "coverArt", "detailUrl", "playedAt"],
+                        "properties": {
+                          "title": { "type": "string" },
+                          "artist": { "type": "string" },
+                          "album": { "type": "string" },
+                          "stationName": { "type": "string" },
+                          "coverArt": { "type": "string", "description": "Image URL; empty when none" },
+                          "detailUrl": { "type": "string", "description": "Pandora page URL; empty when none" },
+                          "playedAt": { "type": "integer", "description": "When the next song began, in milliseconds since 1970" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The history file couldn't be read",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2851,14 +3108,64 @@
     "/api/system/timezone": {
       "get": {
         "tags": ["System"],
-        "summary": "Get system timezone",
-        "description": "Get current system timezone (read-only, changes must be done via SSH)",
+        "summary": "Server timezone and time",
+        "description": "The server's timezone from `timedatectl`. Read-only: change it on the server (`sudo timedatectl set-timezone`).",
         "responses": {
           "200": {
-            "description": "System timezone"
+            "description": "Timezone",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["timezone", "currentTime", "timestamp"],
+                      "properties": {
+                        "timezone": { "type": "string", "example": "America/Denver" },
+                        "currentTime": { "type": "string", "description": "Local time, for display", "example": "Wednesday, December 9, 2026 at 09:15:00 PM" },
+                        "timestamp": { "type": "string", "format": "date-time" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "500": {
-            "description": "Failed to get timezone"
+            "description": "`timedatectl` failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
+          }
+        }
+      }
+    },
+    "/api/system/wol": {
+      "post": {
+        "tags": ["System"],
+        "summary": "Wake the media PC",
+        "description": "Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which holds the PC's MAC address so it stays out of this repo.",
+        "responses": {
+          "200": {
+            "description": "Sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "output"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "output": { "type": "string", "description": "The script's output", "example": "Sending magic packet to AA:BB:CC:DD:EE:FF" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The script failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
           }
         }
       }
@@ -3530,6 +3837,277 @@
           }
         }
       }
+    },
+    "/api/cameras": {
+      "get": {
+        "tags": ["Cameras"],
+        "summary": "List the cameras",
+        "description": "Camera ids and names only; camera addresses and credentials stay in the backend's private config.",
+        "responses": {
+          "200": {
+            "description": "Cameras",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["frigateUiUrl", "cameras"],
+                      "properties": {
+                        "frigateUiUrl": { "type": "string", "nullable": true, "description": "Base address of Frigate's own UI, for deep links; null when not set", "example": "http://nvr.local:5000" },
+                        "cameras": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["id", "name", "mode", "frigate"],
+                            "properties": {
+                              "id": { "type": "string", "example": "camera-1" },
+                              "name": { "type": "string", "example": "Camera 1" },
+                              "mode": { "type": "string", "enum": ["live", "wake"], "description": "`wake` = a battery camera that sleeps until woken" },
+                              "frigate": { "type": "boolean", "description": "Frigate records it, so it has events" }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Cameras aren't configured",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/cameras/health": {
+      "get": {
+        "tags": ["Cameras"],
+        "summary": "Cameras with no video",
+        "description": "Frigate cameras whose video has stalled long enough to warn about. A temporary check.",
+        "responses": {
+          "200": {
+            "description": "Stalled cameras",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["stallAfterMinutes", "stalled"],
+                      "properties": {
+                        "stallAfterMinutes": { "type": "number", "description": "How long a camera must stall before it is listed" },
+                        "stalled": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["id", "name", "since", "reason"],
+                            "properties": {
+                              "id": { "type": "string", "example": "camera-1" },
+                              "name": { "type": "string", "example": "Camera 1" },
+                              "since": { "type": "integer", "description": "When it stalled, in milliseconds since 1970" },
+                              "reason": { "type": "string", "enum": ["no-video", "frigate-unreachable"] }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/cameras/battery/{cam}": {
+      "get": {
+        "tags": ["Cameras"],
+        "summary": "Battery level of a battery camera",
+        "description": "The last level the camera reported to Wyze's cloud. Asking doesn't wake the camera. Cached for 10 minutes unless `fresh=1`.",
+        "parameters": [
+          { "name": "cam", "in": "path", "required": true, "description": "A camera `id` whose `mode` is `wake`", "schema": { "type": "string" }, "example": "camera-1" },
+          { "name": "fresh", "in": "query", "description": "`1` skips the cache", "schema": { "type": "string", "enum": ["1"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Battery level",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["value", "reportedAt"],
+                      "properties": {
+                        "value": { "type": "number", "nullable": true, "description": "Percent; null if Wyze sent no number", "example": 80 },
+                        "reportedAt": { "type": "integer", "nullable": true, "description": "When the camera reported it, in milliseconds since 1970" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": { "description": "No such camera, or it isn't a battery camera (empty body)" },
+          "502": {
+            "description": "Wyze's level couldn't be fetched",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The battery service isn't configured",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/cameras/events": {
+      "get": {
+        "tags": ["Cameras"],
+        "summary": "Camera events",
+        "description": "Frigate's review items for the Frigate cameras, 30 at a time, from everything Frigate has kept. For the next page, pass the oldest `start_time` as `before`.",
+        "parameters": [
+          { "name": "before", "in": "query", "description": "Only events that started before this, in seconds since 1970", "schema": { "type": "number" } },
+          { "name": "severity", "in": "query", "description": "Only this severity", "schema": { "type": "string", "enum": ["alert", "detection"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "pageSize": { "type": "integer", "description": "Always 30; absent when no camera is recorded by Frigate" },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["id", "camera", "severity", "start_time", "end_time", "objects", "zones", "title", "shortSummary", "scene"],
+                        "properties": {
+                          "id": { "type": "string", "description": "Frigate's review id", "example": "1790662088.123456-ab12cd" },
+                          "camera": { "type": "string", "example": "camera-1" },
+                          "severity": { "type": "string", "enum": ["alert", "detection"] },
+                          "start_time": { "type": "number", "description": "Seconds since 1970" },
+                          "end_time": { "type": "number", "nullable": true, "description": "Seconds since 1970; null while it is still going on" },
+                          "objects": { "type": "array", "description": "What Frigate saw, such as `person` or `car`", "items": { "type": "string" } },
+                          "zones": { "type": "array", "items": { "type": "string" } },
+                          "title": { "type": "string", "nullable": true, "description": "Frigate's generated title, when it made one" },
+                          "shortSummary": { "type": "string", "nullable": true },
+                          "scene": { "type": "string", "nullable": true }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Frigate couldn't be reached",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "Frigate isn't configured",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/cameras/events/{cam}/{id}/thumb.webp": {
+      "get": {
+        "tags": ["Cameras"],
+        "summary": "An event's thumbnail",
+        "description": "Streams the thumbnail from Frigate. Frigate's own error statuses are passed through.",
+        "parameters": [
+          { "name": "cam", "in": "path", "required": true, "description": "A Frigate camera's `id`", "schema": { "type": "string" }, "example": "camera-1" },
+          { "name": "id", "in": "path", "required": true, "description": "The event's `id`", "schema": { "type": "string" }, "example": "1790662088.123456-ab12cd" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image",
+            "content": { "image/webp": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "404": { "description": "Not a Frigate camera, or not an event id (empty body)" },
+          "502": {
+            "description": "Frigate couldn't be reached",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "Frigate isn't configured",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/cameras/events/{id}/clip.mp4": {
+      "get": {
+        "tags": ["Cameras"],
+        "summary": "An event's video clip",
+        "description": "Streams the clip from Frigate: a fallback to the HLS recording, with no length or range support. Frigate's own error statuses are passed through.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "The event's `id`", "schema": { "type": "string" }, "example": "1790662088.123456-ab12cd" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The clip",
+            "content": { "video/mp4": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "404": { "description": "Not an event id (empty body)" },
+          "502": {
+            "description": "Frigate couldn't be reached",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "Frigate isn't configured",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/cameras/vod/{cam}/start/{start}/end/{end}/{file}": {
+      "get": {
+        "tags": ["Cameras"],
+        "summary": "Recorded video as HLS",
+        "description": "Frigate's HLS recording of one camera between two times, for hls.js. Start with `master.m3u8`: the playlists name their other files relative to it, so they come back through this route too. Frigate's own error statuses are passed through.",
+        "parameters": [
+          { "name": "cam", "in": "path", "required": true, "description": "A Frigate camera's `id`", "schema": { "type": "string" }, "example": "camera-1" },
+          { "name": "start", "in": "path", "required": true, "description": "Seconds since 1970 (9–11 digits)", "schema": { "type": "string", "pattern": "^\\d{9,11}$" } },
+          { "name": "end", "in": "path", "required": true, "description": "Seconds since 1970, after `start`", "schema": { "type": "string", "pattern": "^\\d{9,11}$" } },
+          { "name": "file", "in": "path", "required": true, "description": "`master.m3u8`, or a file a playlist names: `index-v1.m3u8`, `init-v1.mp4`, `seg-1-v1.m4s` (each may have an `-a1` audio part)", "schema": { "type": "string" }, "example": "master.m3u8" }
+        ],
+        "responses": {
+          "200": {
+            "description": "A playlist, an init file or a segment",
+            "content": {
+              "application/vnd.apple.mpegurl": { "schema": { "type": "string" } },
+              "video/mp4": { "schema": { "type": "string", "format": "binary" } }
+            }
+          },
+          "404": { "description": "Not a Frigate camera, bad times, or not an HLS file name (empty body)" },
+          "502": {
+            "description": "Frigate couldn't be reached",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "Frigate isn't configured",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3761,6 +4339,55 @@
           "message": { "type": "string", "example": "Alarm device updated" },
           "error": { "type": "string", "description": "`DEVICE_OFFLINE`, `TIMEOUT`, or that the alarm service isn't available" },
           "deviceResponse": { "description": "The Pi's reply, passed through" }
+        }
+      },
+      "BluetoothResult": {
+        "type": "object",
+        "description": "The result of a Bluetooth script step",
+        "required": ["success", "message"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "message": { "type": "string" },
+          "error": { "type": "string", "description": "Only on failure: `SCRIPT_NOT_FOUND` when the script is missing, otherwise the error's message" },
+          "details": {
+            "type": "object",
+            "description": "Only on success",
+            "required": ["stdout", "device", "deviceName"],
+            "properties": {
+              "stdout": { "type": "string", "description": "The script's output" },
+              "device": { "type": "string", "description": "The speakers' MAC address", "example": "AA:BB:CC:DD:EE:FF" },
+              "deviceName": { "type": "string", "example": "Speakers" }
+            }
+          }
+        }
+      },
+      "BluetoothConnectResult": {
+        "type": "object",
+        "required": ["success", "message"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "audioReady": { "type": "boolean", "description": "Only on success (true)" },
+          "message": { "type": "string" },
+          "error": { "type": "string", "description": "Only on failure: `CONNECTION_IN_PROGRESS`, `TOO_SOON`, `RECOVERY_IN_PROGRESS`, `SCRIPT_NOT_FOUND`, `CONNECTION_FAILED`, `AUDIO_NOT_SETTLED`, `ADAPTER_NOT_READY`, `SPEAKER_UNREACHABLE`, or an error's message" },
+          "retryAfter": { "type": "integer", "description": "With `TOO_SOON`: seconds until a connect is allowed" },
+          "details": {
+            "type": "object",
+            "properties": {
+              "stdout": { "type": "string", "description": "The script's output" },
+              "stderr": { "type": "string", "description": "Only for an unexpected script error" },
+              "device": { "type": "string", "example": "AA:BB:CC:DD:EE:FF" },
+              "deviceName": { "type": "string", "example": "Speakers" },
+              "connectionTime": { "type": "integer", "description": "On success: milliseconds the connect took" }
+            }
+          }
+        }
+      },
+      "KeepConnected": {
+        "type": "object",
+        "required": ["success", "keepConnected"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "keepConnected": { "type": "boolean" }
         }
       },
       "ServiceStatus": {

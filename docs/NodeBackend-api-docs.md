@@ -22,13 +22,13 @@ Contact: Monty Home Automation
 - **Configuration** (8 routes): Application configuration management
 - **Weather** (7 routes): Weather data and forecasts
 - **Scheduler** (25 routes): Automated scene scheduling and wake-up alarms
-- **Bluetooth** (7 routes): Bluetooth speaker connectivity
-- **Pianobar** (22 routes): Music playback via Pianobar (Pandora)
+- **Bluetooth** (10 routes): Bluetooth speaker connectivity
+- **Pianobar** (23 routes): Music playback via Pianobar (Pandora)
 - **Jukebox** (20 routes): YouTube and local-library playback through mpv, with a saved-song library and a play queue
-- **Cameras** (0 routes): Read-only access to the camera system: cameras, health, battery, events, clips and recordings
+- **Cameras** (7 routes): Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages.
 - **State** (3 routes): Application state persistence
 - **Monitoring** (12 routes): System monitoring and metrics
-- **System** (1 route): System information and settings
+- **System** (2 routes): System information and settings
 - **Shared schemas**
 
 ---
@@ -2123,20 +2123,46 @@ Bluetooth speaker connectivity
 
 **Initialize Bluetooth**
 
-Initialize Bluetooth subsystems
+Runs the Bluetooth script's `init` step. Answers 200 whether or not it worked: check `success`.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Bluetooth initialized |
-| 500 | Initialization failed |
+| 200 | Init ran |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · BluetoothResult |  | The result of a Bluetooth script step |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `SCRIPT_NOT_FOUND` when the script is missing, otherwise the error's message |
+| `details` | object | no | Only on success |
+| `details.stdout` | string | yes | The script's output |
+| `details.device` | string | yes | The speakers' MAC address. Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/bluetooth/connect
 
-**Connect to Bluetooth speakers**
+**Connect the speakers**
 
-Connect to configured Bluetooth speakers
+Runs the Bluetooth script's connect step. A connect within 10 seconds of the last, or while one is running, is refused with 200 and an `error` code; one during a stuck-link recovery is refused with 500 and `RECOVERY_IN_PROGRESS`.
 
 **Request body** (optional)
 
@@ -2144,88 +2170,420 @@ Connect to configured Bluetooth speakers
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `forceWakeup` | boolean | no | Force speaker wakeup before connection |
+| `forceWakeup` | boolean | no | Wake the speakers first; only `true` counts |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Connection successful or already connected |
-| 500 | Connection failed |
+| 200 | Connected, or refused with `CONNECTION_IN_PROGRESS` or `TOO_SOON` |
+| 500 | The connect failed (any other `error`), or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · BluetoothConnectResult |  |  |
+| `success` | boolean | yes |  |
+| `audioReady` | boolean | no | Only on success (true) |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `CONNECTION_IN_PROGRESS`, `TOO_SOON`, `RECOVERY_IN_PROGRESS`, `SCRIPT_NOT_FOUND`, `CONNECTION_FAILED`, `AUDIO_NOT_SETTLED`, `ADAPTER_NOT_READY`, `SPEAKER_UNREACHABLE`, or an error's message |
+| `retryAfter` | integer | no | With `TOO_SOON`: seconds until a connect is allowed |
+| `details` | object | no |  |
+| `details.stdout` | string | no | The script's output |
+| `details.stderr` | string | no | Only for an unexpected script error |
+| `details.device` | string | no | Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | no | Example: `Speakers`. |
+| `details.connectionTime` | integer | no | On success: milliseconds the connect took |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · BluetoothConnectResult |  |  |
+| `success` | boolean | yes |  |
+| `audioReady` | boolean | no | Only on success (true) |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `CONNECTION_IN_PROGRESS`, `TOO_SOON`, `RECOVERY_IN_PROGRESS`, `SCRIPT_NOT_FOUND`, `CONNECTION_FAILED`, `AUDIO_NOT_SETTLED`, `ADAPTER_NOT_READY`, `SPEAKER_UNREACHABLE`, or an error's message |
+| `retryAfter` | integer | no | With `TOO_SOON`: seconds until a connect is allowed |
+| `details` | object | no |  |
+| `details.stdout` | string | no | The script's output |
+| `details.stderr` | string | no | Only for an unexpected script error |
+| `details.device` | string | no | Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | no | Example: `Speakers`. |
+| `details.connectionTime` | integer | no | On success: milliseconds the connect took |
 
 ### POST /api/bluetooth/disconnect
 
-**Disconnect from Bluetooth speakers**
-
-Disconnect from Bluetooth speakers
+**Disconnect the speakers**
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Disconnected successfully |
-| 500 | Disconnect failed |
+| 200 | Disconnected |
+| 500 | The disconnect failed |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · BluetoothResult |  | The result of a Bluetooth script step |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `SCRIPT_NOT_FOUND` when the script is missing, otherwise the error's message |
+| `details` | object | no | Only on success |
+| `details.stdout` | string | yes | The script's output |
+| `details.device` | string | yes | The speakers' MAC address. Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · BluetoothResult |  | The result of a Bluetooth script step |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `SCRIPT_NOT_FOUND` when the script is missing, otherwise the error's message |
+| `details` | object | no | Only on success |
+| `details.stdout` | string | yes | The script's output |
+| `details.device` | string | yes | The speakers' MAC address. Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
+
+### GET /api/bluetooth/keep-connected
+
+**Keep-connected setting**
+
+Whether the speakers are kept connected when nothing is playing (`music.keepConnected` in config.json).
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Setting |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · KeepConnected |  |  |
+| `success` | boolean | yes |  |
+| `keepConnected` | boolean | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### POST /api/bluetooth/keep-connected
+
+**Change the keep-connected setting**
+
+Saves `music.keepConnected` in config.json. On: cancels any pending auto-disconnect and starts the keepalive. Off: stops the keepalive and, if Pianobar isn't running, starts the auto-disconnect timer.
+
+**Request body** (required)
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | yes |  |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Saved |
+| 400 | `enabled` isn't a boolean |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · KeepConnected |  |  |
+| `success` | boolean | yes |  |
+| `keepConnected` | boolean | yes |  |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### GET /api/bluetooth/link-health
+
+**Bluetooth link health**
+
+The audio link's current codec and its recent problems: falls back from aptX to SBC, and stuck-link recoveries. The frontend polls this for its link toast.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Link health |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `monitoring` | boolean | yes | The link monitor is running (while audio plays) |
+| `current` | object, nullable | yes | The last stream monitored; null before the first |
+| `current.codec` | string | yes | Example: `aptx_hd`. |
+| `current.hci` | string | yes | The Bluetooth adapter. Example: `hci0`. |
+| `current.expectedKbps` | integer | yes | The rate the codec needs |
+| `events` | array | yes | The last 10 link events, oldest first. Maximum items: 10. |
+| `events[]` | object |  |  |
+| `events[].timestamp` | string (date-time) | yes |  |
+| `events[].type` | string | yes | One of: `codec-fallback`, `recovered`, `recovery-failed`. |
+| `events[].fromCodec` | string | no | codec-fallback only |
+| `events[].toCodec` | string | no | codec-fallback only. One of: `sbc`. |
+| `events[].expectedKbps` | integer | no | codec-fallback only |
+| `events[].samplesKbps` | array | no | codec-fallback only: the rates measured |
+| `events[].samplesKbps[]` | number |  |  |
+| `events[].hci` | string | no | codec-fallback only |
+| `events[].role` | string, nullable | no | codec-fallback only: the adapter's link role |
+| `events[].reason` | string | no | Recoveries only: what was wrong. One of: `reversed`, `silent`, `connect-failed`. |
+| `events[].trigger` | string | no | Recoveries only: `auto` or `user` |
+| `events[].rung` | integer, nullable | no | Recoveries only: which step of the recovery ladder ended it |
+| `recovering` | boolean | yes | A stuck-link recovery is running |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/bluetooth/status
 
-**Get Bluetooth status**
+**Bluetooth status**
 
-Get current Bluetooth connection status
+Runs the Bluetooth script's `status` step. Answers 200 even when the check fails; then `error` is set and the connection fields are the last known ones.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `silent` | query | string | no | Silent mode for background polling One of: `true`, `false`. |
+| `silent` | query | string | no | `true` keeps the backend's log quiet, for background polling One of: `true`, `false`. |
+| `background` | query | string | no | Same as `silent` One of: `true`, `false`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Bluetooth status |
+| 200 | Status |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Always true |
+| `isConnected` | boolean | yes |  |
+| `isAudioReady` | boolean | yes | The speakers' audio sink is ready for playback |
+| `audioSinkExists` | boolean | no | Absent when the check failed or the script is missing |
+| `linkState` | string | no | The live state the UI's Bluetooth button shows; absent when the check failed or the script is missing. One of: `connecting`, `finishing`, `connected`, `disconnected`. |
+| `message` | string | yes |  |
+| `error` | string | no | Only when the check failed |
+| `details` | object | yes |  |
+| `details.stdout` | string | no | The script's output |
+| `details.device` | string | yes | The speakers' MAC address. Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
+| `details.connectionInProgress` | boolean | no |  |
+| `details.lastConnectionAttempt` | integer | no | Milliseconds since 1970; 0 if none |
+| `details.pianobarIsRunning` | boolean | no |  |
+| `details.autoDisconnectPending` | boolean | no |  |
+| `details.autoDisconnectDelayMinutes` | number | no |  |
+| `details.keepConnected` | boolean | no |  |
+| `details.keepaliveActive` | boolean | no |  |
+| `details.scriptAvailable` | boolean | no | Only when the script is missing (false) |
+| `details.scriptPath` | string | no | Only when the script is missing |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/bluetooth/wakeup
 
-**Wake up Bluetooth speakers**
+**Wake the speakers**
 
-Send wakeup signal to Bluetooth speakers
+Runs the Bluetooth script's `wakeup` step without connecting (30-second limit).
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Wakeup signal sent |
-| 500 | Wakeup failed |
+| 200 | Wake-up done |
+| 500 | The wake-up failed |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · BluetoothResult |  | The result of a Bluetooth script step |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `SCRIPT_NOT_FOUND` when the script is missing, otherwise the error's message |
+| `details` | object | no | Only on success |
+| `details.stdout` | string | yes | The script's output |
+| `details.device` | string | yes | The speakers' MAC address. Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · BluetoothResult |  | The result of a Bluetooth script step |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `SCRIPT_NOT_FOUND` when the script is missing, otherwise the error's message |
+| `details` | object | no | Only on success |
+| `details.stdout` | string | yes | The script's output |
+| `details.device` | string | yes | The speakers' MAC address. Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
 
 ### GET /api/bluetooth/diagnostics
 
-**Get Bluetooth diagnostics**
+**Bluetooth diagnostics**
 
-Get detailed Bluetooth diagnostic information
+Runs the Bluetooth script's `debug` step and checks the system's Bluetooth service and adapters. Answers 200 even when it fails: check `success`.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Diagnostic information |
+| 200 | Diagnostics |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure; `SCRIPT_NOT_FOUND` when the script is missing |
+| `details` | object | no | Only on success |
+| `details.stdout` | string | yes | The script's output |
+| `details.device` | string | yes | Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
+| `details.bluetoothServiceActive` | boolean | yes |  |
+| `details.bluetoothAdapters` | array | yes | Lines from `bluetoothctl list` |
+| `details.bluetoothAdapters[]` | string |  |  |
+| `details.isConnected` | boolean | yes |  |
+| `details.isAudioReady` | boolean | yes |  |
+| `details.connectionInProgress` | boolean | yes |  |
+| `details.lastConnectionAttempt` | integer | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/bluetooth/rssi
 
-**Get Bluetooth RSSI**
+**Speaker signal strength**
 
-Get Bluetooth signal strength (RSSI)
+The connected speakers' RSSI from `hcitool rssi`. Answers 200 even when it can't be read: check `success`.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `silent` | query | string | no | One of: `true`, `false`. |
+| `silent` | query | string | no | `true` keeps the backend's log quiet, for background polling One of: `true`, `false`. |
+| `background` | query | string | no | Same as `silent` One of: `true`, `false`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | RSSI value |
+| 200 | Signal strength |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `rssi` | integer, nullable | yes | dBm; null when not connected or unreadable. Example: `-58`. |
+| `connected` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only when `hcitool` failed |
+| `details` | object | no | Only when the output couldn't be parsed |
+| `details.stdout` | string | no |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `rssi` | integer, nullable | yes | Always null |
+| `message` | string | yes |  |
+| `error` | string | yes |  |
 
 ---
 
@@ -2263,6 +2621,47 @@ Get current Pianobar process status with stale cache detection
 | Code | Description |
 | --- | --- |
 | 200 | Pianobar status |
+
+### GET /api/pianobar/history
+
+**Songs played this session**
+
+The songs played before the current one in this Pianobar session, oldest first, up to 50. Starts empty with each session. Read from the file the WebSocket service keeps, so it works on a fresh page load or a second device.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | History |
+| 500 | The history file couldn't be read |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `sessionStartTime` | integer, nullable | yes | When this Pianobar session started, in milliseconds since 1970; null before the first |
+| `songs` | array | yes | Maximum items: 50. |
+| `songs[]` | object |  |  |
+| `songs[].title` | string | yes |  |
+| `songs[].artist` | string | yes |  |
+| `songs[].album` | string | yes |  |
+| `songs[].stationName` | string | yes |  |
+| `songs[].coverArt` | string | yes | Image URL; empty when none |
+| `songs[].detailUrl` | string | yes | Pandora page URL; empty when none |
+| `songs[].playedAt` | integer | yes | When the next song began, in milliseconds since 1970 |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/state
 
@@ -3465,7 +3864,348 @@ For when stop doesn't work. Detaches the player, force-kills every Jukebox mpv p
 
 ## Cameras
 
-Read-only access to the camera system: cameras, health, battery, events, clips and recordings
+Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages.
+
+### GET /api/cameras
+
+**List the cameras**
+
+Camera ids and names only; camera addresses and credentials stay in the backend's private config.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Cameras |
+| 503 | Cameras aren't configured |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `data` | object | yes |  |
+| `data.frigateUiUrl` | string, nullable | yes | Base address of Frigate's own UI, for deep links; null when not set. Example: `http://nvr.local:5000`. |
+| `data.cameras` | array | yes |  |
+| `data.cameras[]` | object |  |  |
+| `data.cameras[].id` | string | yes | Example: `camera-1`. |
+| `data.cameras[].name` | string | yes | Example: `Camera 1`. |
+| `data.cameras[].mode` | string | yes | `wake` = a battery camera that sleeps until woken. One of: `live`, `wake`. |
+| `data.cameras[].frigate` | boolean | yes | Frigate records it, so it has events |
+
+**503** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### GET /api/cameras/health
+
+**Cameras with no video**
+
+Frigate cameras whose video has stalled long enough to warn about. A temporary check.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Stalled cameras |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `data` | object | yes |  |
+| `data.stallAfterMinutes` | number | yes | How long a camera must stall before it is listed |
+| `data.stalled` | array | yes |  |
+| `data.stalled[]` | object |  |  |
+| `data.stalled[].id` | string | yes | Example: `camera-1`. |
+| `data.stalled[].name` | string | yes | Example: `Camera 1`. |
+| `data.stalled[].since` | integer | yes | When it stalled, in milliseconds since 1970 |
+| `data.stalled[].reason` | string | yes | One of: `no-video`, `frigate-unreachable`. |
+
+### GET /api/cameras/battery/{cam}
+
+**Battery level of a battery camera**
+
+The last level the camera reported to Wyze's cloud. Asking doesn't wake the camera. Cached for 10 minutes unless `fresh=1`.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `cam` | path | string | yes | A camera `id` whose `mode` is `wake` Example: `camera-1`. |
+| `fresh` | query | string | no | `1` skips the cache One of: `1`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Battery level |
+| 404 | No such camera, or it isn't a battery camera (empty body) |
+| 502 | Wyze's level couldn't be fetched |
+| 503 | The battery service isn't configured |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `data` | object | yes |  |
+| `data.value` | number, nullable | yes | Percent; null if Wyze sent no number. Example: `80`. |
+| `data.reportedAt` | integer, nullable | yes | When the camera reported it, in milliseconds since 1970 |
+
+**502** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**503** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### GET /api/cameras/events
+
+**Camera events**
+
+Frigate's review items for the Frigate cameras, 30 at a time, from everything Frigate has kept. For the next page, pass the oldest `start_time` as `before`.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `before` | query | number | no | Only events that started before this, in seconds since 1970 |
+| `severity` | query | string | no | Only this severity One of: `alert`, `detection`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Events |
+| 502 | Frigate couldn't be reached |
+| 503 | Frigate isn't configured |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `pageSize` | integer | no | Always 30; absent when no camera is recorded by Frigate |
+| `data` | array | yes |  |
+| `data[]` | object |  |  |
+| `data[].id` | string | yes | Frigate's review id. Example: `1790662088.123456-ab12cd`. |
+| `data[].camera` | string | yes | Example: `camera-1`. |
+| `data[].severity` | string | yes | One of: `alert`, `detection`. |
+| `data[].start_time` | number | yes | Seconds since 1970 |
+| `data[].end_time` | number, nullable | yes | Seconds since 1970; null while it is still going on |
+| `data[].objects` | array | yes | What Frigate saw, such as `person` or `car` |
+| `data[].objects[]` | string |  |  |
+| `data[].zones` | array | yes |  |
+| `data[].zones[]` | string |  |  |
+| `data[].title` | string, nullable | yes | Frigate's generated title, when it made one |
+| `data[].shortSummary` | string, nullable | yes |  |
+| `data[].scene` | string, nullable | yes |  |
+
+**502** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**503** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### GET /api/cameras/events/{cam}/{id}/thumb.webp
+
+**An event's thumbnail**
+
+Streams the thumbnail from Frigate. Frigate's own error statuses are passed through.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `cam` | path | string | yes | A Frigate camera's `id` Example: `camera-1`. |
+| `id` | path | string | yes | The event's `id` Example: `1790662088.123456-ab12cd`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | The image |
+| 404 | Not a Frigate camera, or not an event id (empty body) |
+| 502 | Frigate couldn't be reached |
+| 503 | Frigate isn't configured |
+
+**200** response:
+
+`image/webp`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | string (binary) |  |  |
+
+**502** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**503** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### GET /api/cameras/events/{id}/clip.mp4
+
+**An event's video clip**
+
+Streams the clip from Frigate: a fallback to the HLS recording, with no length or range support. Frigate's own error statuses are passed through.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The event's `id` Example: `1790662088.123456-ab12cd`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | The clip |
+| 404 | Not an event id (empty body) |
+| 502 | Frigate couldn't be reached |
+| 503 | Frigate isn't configured |
+
+**200** response:
+
+`video/mp4`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | string (binary) |  |  |
+
+**502** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**503** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### GET /api/cameras/vod/{cam}/start/{start}/end/{end}/{file}
+
+**Recorded video as HLS**
+
+Frigate's HLS recording of one camera between two times, for hls.js. Start with `master.m3u8`: the playlists name their other files relative to it, so they come back through this route too. Frigate's own error statuses are passed through.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `cam` | path | string | yes | A Frigate camera's `id` Example: `camera-1`. |
+| `start` | path | string | yes | Seconds since 1970 (9–11 digits) Pattern: `^\\d{9,11}$`. |
+| `end` | path | string | yes | Seconds since 1970, after `start` Pattern: `^\\d{9,11}$`. |
+| `file` | path | string | yes | `master.m3u8`, or a file a playlist names: `index-v1.m3u8`, `init-v1.mp4`, `seg-1-v1.m4s` (each may have an `-a1` audio part) Example: `master.m3u8`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | A playlist, an init file or a segment |
+| 404 | Not a Frigate camera, bad times, or not an HLS file name (empty body) |
+| 502 | Frigate couldn't be reached |
+| 503 | Frigate isn't configured |
+
+**200** response:
+
+`application/vnd.apple.mpegurl`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | string |  |  |
+
+`video/mp4`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | string (binary) |  |  |
+
+**502** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**503** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ---
 
@@ -3732,16 +4472,73 @@ System information and settings
 
 ### GET /api/system/timezone
 
-**Get system timezone**
+**Server timezone and time**
 
-Get current system timezone (read-only, changes must be done via SSH)
+The server's timezone from `timedatectl`. Read-only: change it on the server (`sudo timedatectl set-timezone`).
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | System timezone |
-| 500 | Failed to get timezone |
+| 200 | Timezone |
+| 500 | `timedatectl` failed |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `data` | object | yes |  |
+| `data.timezone` | string | yes | Example: `America/Denver`. |
+| `data.currentTime` | string | yes | Local time, for display. Example: `Wednesday, December 9, 2026 at 09:15:00 PM`. |
+| `data.timestamp` | string (date-time) | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
+
+### POST /api/system/wol
+
+**Wake the media PC**
+
+Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which holds the PC's MAC address so it stays out of this repo.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Sent |
+| 500 | The script failed |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `output` | string | yes | The script's output. Example: `Sending magic packet to AA:BB:CC:DD:EE:FF`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
 
 ---
 
@@ -3970,6 +4767,42 @@ Get current system timezone (read-only, changes must be done via SSH)
 | `message` | string | no | Example: `Alarm device updated`. |
 | `error` | string | no | `DEVICE_OFFLINE`, `TIMEOUT`, or that the alarm service isn't available |
 | `deviceResponse` | any | no | The Pi's reply, passed through |
+
+### BluetoothResult
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | The result of a Bluetooth script step |
+| `success` | boolean | yes |  |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `SCRIPT_NOT_FOUND` when the script is missing, otherwise the error's message |
+| `details` | object | no | Only on success |
+| `details.stdout` | string | yes | The script's output |
+| `details.device` | string | yes | The speakers' MAC address. Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | yes | Example: `Speakers`. |
+
+### BluetoothConnectResult
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `audioReady` | boolean | no | Only on success (true) |
+| `message` | string | yes |  |
+| `error` | string | no | Only on failure: `CONNECTION_IN_PROGRESS`, `TOO_SOON`, `RECOVERY_IN_PROGRESS`, `SCRIPT_NOT_FOUND`, `CONNECTION_FAILED`, `AUDIO_NOT_SETTLED`, `ADAPTER_NOT_READY`, `SPEAKER_UNREACHABLE`, or an error's message |
+| `retryAfter` | integer | no | With `TOO_SOON`: seconds until a connect is allowed |
+| `details` | object | no |  |
+| `details.stdout` | string | no | The script's output |
+| `details.stderr` | string | no | Only for an unexpected script error |
+| `details.device` | string | no | Example: `AA:BB:CC:DD:EE:FF`. |
+| `details.deviceName` | string | no | Example: `Speakers`. |
+| `details.connectionTime` | integer | no | On success: milliseconds the connect took |
+
+### KeepConnected
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `keepConnected` | boolean | yes |  |
 
 ### ServiceStatus
 

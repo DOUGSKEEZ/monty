@@ -163,7 +163,70 @@ const PLAN = {
       { path: '/api/scheduler/guest-alarm/no-such-room/status', expect: 400 },
     ],
   },
+  // ---- Bluetooth ---- (status and debug only read: the script's `status`/`debug` steps query bluez and PulseAudio)
+  'GET /api/bluetooth/status': { calls: [{}, { query: { silent: 'true' } }] },
+  'GET /api/bluetooth/diagnostics': { calls: [{ timeoutMs: 40000 }] },
+  'GET /api/bluetooth/rssi': { calls: [{ query: { background: 'true' } }] },
+  'GET /api/bluetooth/keep-connected': { calls: [{}] },
+  'GET /api/bluetooth/link-health': { calls: [{}] },
+
+  // ---- Pianobar (the rest come in a later commit) ----
+  'GET /api/pianobar/history': { calls: [{}] },
+
+  // ---- System ----
+  'GET /api/system/timezone': { calls: [{}] },
+
+  // ---- Cameras ---- (camera ids come from /api/cameras at run time; media downloads stop at the headers)
+  'GET /api/cameras': { calls: [{}] },
+  'GET /api/cameras/health': { calls: [{}] },
+  'GET /api/cameras/events': { calls: [{}, { query: { severity: 'alert' } }, { query: async get => ({ before: String((await firstEvent(get))?.start_time) }) }] },
+  'GET /api/cameras/battery/{cam}': {
+    calls: [
+      { path: async get => { const c = (await cameras(get)).find(x => x.mode === 'wake'); return c && `/api/cameras/battery/${encodeURIComponent(c.id)}`; }, timeoutMs: 20000 },
+      { path: async get => { const c = (await cameras(get)).find(x => x.mode !== 'wake'); return c && `/api/cameras/battery/${encodeURIComponent(c.id)}`; }, expect: 404 },
+    ],
+  },
+  'GET /api/cameras/events/{cam}/{id}/thumb.webp': {
+    calls: [
+      { path: async get => { const e = await firstEvent(get); return e && `/api/cameras/events/${encodeURIComponent(e.camera)}/${e.id}/thumb.webp`; } },
+      { path: async get => { const e = await firstEvent(get); return e && `/api/cameras/events/${encodeURIComponent(e.camera)}/not-an-id/thumb.webp`; }, expect: 404 },
+    ],
+  },
+  'GET /api/cameras/events/{id}/clip.mp4': {
+    calls: [
+      { path: async get => { const e = await firstEvent(get); return e && `/api/cameras/events/${e.id}/clip.mp4`; }, timeoutMs: 60000 },
+      { path: '/api/cameras/events/not-an-id/clip.mp4', expect: 404 },
+    ],
+  },
+  'GET /api/cameras/vod/{cam}/start/{start}/end/{end}/{file}': {
+    calls: [
+      { path: async get => (await vodFiles(get)).master },
+      { path: async get => (await vodFiles(get)).index },
+      { path: async get => (await vodFiles(get)).init },
+      { path: async get => (await vodFiles(get)).segment },
+      { path: async get => (await vodFiles(get)).base + 'not-hls.txt', expect: 404 },
+    ],
+  },
 };
+
+const memo = new Map();
+const once = (key, fn) => { if (!memo.has(key)) memo.set(key, fn()); return memo.get(key); };
+const cameras = get => once('cameras', async () => (await get('/api/cameras')).data.cameras);
+const firstEvent = get => once('event', async () => (await get('/api/cameras/events')).data.find(e => e.end_time));
+
+// The HLS files for the newest finished event: master playlist -> variant
+// playlist -> its init file and first segment, as hls.js would fetch them.
+const vodFiles = get => once('vod', async () => {
+  const e = await firstEvent(get);
+  if (!e) return {};
+  const base = `/api/cameras/vod/${encodeURIComponent(e.camera)}/start/${Math.floor(e.start_time)}/end/${Math.ceil(e.end_time)}/`;
+  const text = async p => (await fetch(BASE + p)).text();
+  const variant = (await text(base + 'master.m3u8')).split('\n').map(l => l.trim()).find(l => /^index-/.test(l));
+  const lines = variant ? (await text(base + variant)).split('\n').map(l => l.trim()) : [];
+  const init = (lines.find(l => /URI="init-/.test(l)) || '').match(/URI="([^"]+)"/);
+  const segment = lines.find(l => /^seg-/.test(l));
+  return { base, master: base + 'master.m3u8', index: variant && base + variant, init: init && base + init[1], segment: segment && base + segment };
+});
 
 async function firstTrack(get) {
   const lib = await get('/api/jukebox/library');
@@ -242,7 +305,10 @@ function checkResponse(spec, ajv, op, status, contentType, body, seen = null) {
   return problems;
 }
 
+let BASE = 'http://localhost:3001';
+
 async function run({ base = 'http://localhost:3001', only = null } = {}) {
+  BASE = base;
   const spec = JSON.parse(fs.readFileSync(SPEC, 'utf8'));
   const ajv = makeAjv();
   const gets = Object.entries(spec.paths).filter(([, item]) => item.get).map(([p]) => p);

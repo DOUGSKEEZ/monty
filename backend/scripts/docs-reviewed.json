@@ -1,4 +1,44 @@
 {
+  "GET /api/bluetooth/diagnostics": {
+    "fingerprint": "834b6019868c",
+    "reviewed": "2026-12-09",
+    "note": "getDiagnostics() result, read: { success, message, details } or { success: false, message, error }. Checked by docs:live (success case)."
+  },
+  "GET /api/bluetooth/link-health": {
+    "fingerprint": "c1c2a5f4543b",
+    "reviewed": "2026-12-09",
+    "note": "Spreads BluetoothService.getLinkHealth(): BluetoothLinkMonitor.getLinkHealth() { monitoring, current, events } plus recovering. Event fields read from the recordEvent() calls in BluetoothLinkMonitor (codec-fallback) and BluetoothLinkRecovery (recovered / recovery-failed). docs:live has seen no events yet."
+  },
+  "GET /api/bluetooth/rssi": {
+    "fingerprint": "7c75cb5157a5",
+    "reviewed": "2026-12-09",
+    "note": "getRSSI() result, read: its four returns (connected, not connected, unparseable + details.stdout, hcitool error + error). Checked by docs:live."
+  },
+  "GET /api/bluetooth/status": {
+    "fingerprint": "52db064e0913",
+    "reviewed": "2026-12-09",
+    "note": "getStatus() result, read: the normal, script-missing and error returns. Checked by docs:live."
+  },
+  "GET /api/cameras/battery/{cam}": {
+    "fingerprint": "93e3da25eaec",
+    "reviewed": "2026-12-09",
+    "note": "res.json(hit.body) resends the cached body built in this handler ({ success, data: { value, reportedAt } }). Checked by docs:live."
+  },
+  "GET /api/cameras/events/{cam}/{id}/thumb.webp": {
+    "fingerprint": "b7897638cb0c",
+    "reviewed": "2026-12-09",
+    "note": "pipeGet() in cameras.js streams Frigate's response with Frigate's status, content type, length and cache headers; a network error gives 502 { success, error } (or a dropped connection if streaming had begun). image/webp checked by docs:live."
+  },
+  "GET /api/cameras/events/{id}/clip.mp4": {
+    "fingerprint": "2ec8fbebf2eb",
+    "reviewed": "2026-12-09",
+    "note": "pipeGet() in cameras.js streams Frigate's response with Frigate's status, content type, length and cache headers; a network error gives 502 { success, error } (or a dropped connection if streaming had begun). video/mp4 checked by docs:live."
+  },
+  "GET /api/cameras/vod/{cam}/start/{start}/end/{end}/{file}": {
+    "fingerprint": "2c88befedf59",
+    "reviewed": "2026-12-09",
+    "note": "pipeGet() in cameras.js streams Frigate's response with Frigate's status, content type, length and cache headers; a network error gives 502 { success, error } (or a dropped connection if streaming had begun). Playlists (application/vnd.apple.mpegurl) and init/segment files (video/mp4) checked by docs:live."
+  },
   "GET /api/debug/services": {
     "fingerprint": "20ef368bf1ec",
     "reviewed": "2026-12-09",
@@ -23,6 +63,31 @@
     "fingerprint": "a427758b0b6a",
     "reviewed": "2026-12-09",
     "note": "503 sends the circuit breaker's fallback, schedulerFallback() in scheduler.js: { success: false, error, fallback: true } (SchedulerUnavailable). 200 checked by docs:live."
+  },
+  "POST /api/bluetooth/connect": {
+    "fingerprint": "2e029fe0a4bf",
+    "reviewed": "2026-12-09",
+    "note": "BluetoothService.connect() result sent as-is, read: every return listed in BluetoothConnectResult (error codes CONNECTION_IN_PROGRESS, RECOVERY_IN_PROGRESS, TOO_SOON + retryAfter, SCRIPT_NOT_FOUND, CONNECTION_FAILED, AUDIO_NOT_SETTLED, ADAPTER_NOT_READY, SPEAKER_UNREACHABLE, or an error message). The route sends 200 for success, CONNECTION_IN_PROGRESS and TOO_SOON, 500 otherwise."
+  },
+  "POST /api/bluetooth/disconnect": {
+    "fingerprint": "8452f536c856",
+    "reviewed": "2026-12-09",
+    "note": "200 on success, 500 on failure: disconnect(): the BluetoothService result is sent as-is, read: { success, message, details: { stdout, device, deviceName } } on success, { success: false, message, error } on failure (error SCRIPT_NOT_FOUND when the script is missing); its own try/catch turns script errors into that failure object."
+  },
+  "POST /api/bluetooth/init": {
+    "fingerprint": "0548e36e2b21",
+    "reviewed": "2026-12-09",
+    "note": "200: initialize(): the BluetoothService result is sent as-is, read: { success, message, details: { stdout, device, deviceName } } on success, { success: false, message, error } on failure (error SCRIPT_NOT_FOUND when the script is missing); its own try/catch turns script errors into that failure object."
+  },
+  "POST /api/bluetooth/keep-connected": {
+    "fingerprint": "3dc4a6fd3c61",
+    "reviewed": "2026-12-09",
+    "note": "setKeepConnected() returns only { success: true, keepConnected }."
+  },
+  "POST /api/bluetooth/wakeup": {
+    "fingerprint": "20526738f17a",
+    "reviewed": "2026-12-09",
+    "note": "200 on success, 500 on failure: wakeup(): the BluetoothService result is sent as-is, read: { success, message, details: { stdout, device, deviceName } } on success, { success: false, message, error } on failure (error SCRIPT_NOT_FOUND when the script is missing); its own try/catch turns script errors into that failure object."
   },
   "POST /api/jukebox/save": {
     "fingerprint": "cbed67d37fd0",
