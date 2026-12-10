@@ -19,15 +19,15 @@ Contact: Monty Home Automation
 ## Contents
 
 - **Health** (5 routes): Service health and status endpoints
-- **Configuration** (8 routes): Application configuration management
+- **Configuration** (8 routes): Settings kept in `config/config.json`. Scheduler settings are separate, under `/api/scheduler`.
 - **Weather** (7 routes): Weather data and forecasts
 - **Scheduler** (25 routes): Automated scene scheduling and wake-up alarms
 - **Bluetooth** (10 routes): Bluetooth speaker connectivity
 - **Pianobar** (23 routes): Pandora music through Pianobar. The backend controls Pianobar by writing keys to its control pipe (`~/.config/pianobar/ctl`), and Pianobar's event hook reports songs and stations back. Live updates come over a WebSocket at `/api/pianobar/ws`, shared with the Jukebox. On connect the server sends the current `status` and `bluetooth` link state, then pushes Pianobar's `status`, `song`, `love`, `stations` and `history` messages, `bluetooth` link changes, the Jukebox's `song`, `playback-progress`, `queue-updated`, `save-complete` and `save-failed`, `source-killed` when one player stops the other, and a `ping` keepalive. A client may send `ping` (answered with `pong`), and `subscribe-progress` or `unsubscribe-progress` for the Jukebox's progress.
 - **Jukebox** (20 routes): YouTube and local-library playback through mpv, with a saved-song library and a play queue
 - **Cameras** (7 routes): Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages.
-- **State** (3 routes): Application state persistence
-- **Monitoring** (12 routes): System monitoring and metrics
+- **State** (3 routes): A small key-value store in `data/cache/app_state.json`. Nothing calls it today.
+- **Monitoring** (12 routes): Which metrics providers and alert platforms are set up, and ShadeCommander's health. Nothing in the frontend calls these routes.
 - **System** (2 routes): System information and settings
 - **Shared schemas**
 
@@ -93,15 +93,15 @@ Overall backend health. Every call re-checks all registered services; `full=true
 
 ### GET /ping
 
-**Simple ping endpoint**
+**Ping**
 
-Quick ping to verify server is responding
+Answers at once, whatever state the services are in.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Pong response |
+| 200 | Pong |
 
 **200** response:
 
@@ -109,19 +109,27 @@ Quick ping to verify server is responding
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `message` | string | no | Example: `pong`. |
+| `message` | string | yes | One of: `pong`. |
 
 ### GET /api/dashboard
 
-**Get dashboard data**
+**Service status page**
 
-Get comprehensive dashboard data for frontend
+An HTML page showing each service's health and the retry and recovery counts.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Dashboard data |
+| 200 | The page |
+
+**200** response:
+
+`text/html`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | string |  |  |
 
 ### GET /api/debug/services
 
@@ -181,34 +189,16 @@ Example:
 
 ### POST /api/shade-commander/reconnect
 
-**Reconnect to ShadeCommander**
+**Reconnect ShadeCommander's Arduino**
 
-Force reconnection to ShadeCommander microservice
-
-**Responses**
-
-| Code | Description |
-| --- | --- |
-| 200 | Reconnection initiated |
-
----
-
-## Configuration
-
-Application configuration management
-
-### GET /api/config
-
-**Get all configuration**
-
-Retrieve complete application configuration including computed home status
+Asks ShadeCommander to reconnect to the Arduino (its `POST /arduino/reconnect`) and passes its answer on. That can take up to 15 seconds.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Configuration retrieved successfully |
-| 500 | Failed to get configuration |
+| 200 | ShadeCommander's answer: check `success` |
+| 500 | ShadeCommander couldn't be reached, answered with an error status, or took over 15 seconds |
 
 **200** response:
 
@@ -216,15 +206,130 @@ Retrieve complete application configuration including computed home status
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| (body) | object · ConfigResponse |  |  |
-| `success` | boolean | no |  |
-| `data` | object | no | Complete application configuration |
+| `success` | boolean | yes |  |
+| `message` | string | yes | Example: `Reconnection successful`. |
+| `status` | object | no | The Arduino connection afterwards. Absent when ShadeCommander hit an error |
+| `status.connected` | boolean | yes |  |
+| `status.port` | string, nullable | yes | Example: `/dev/ttyUSB0`. |
+| `status.last_successful_command` | string, nullable | yes | ShadeCommander's local time |
+| `status.last_health_check` | string, nullable | yes | ShadeCommander's local time |
+| `status.next_health_check` | string, nullable | yes | ShadeCommander's local time |
+| `error` | string | no | Only when ShadeCommander hit an error |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
+
+---
+
+## Configuration
+
+Settings kept in `config/config.json`. Scheduler settings are separate, under `/api/scheduler`.
+
+### GET /api/config
+
+**Get all settings**
+
+The whole config file, with `homeStatus.status` replaced by the computed status. Passwords are sent as `[hidden]`.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Settings |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object · Config | yes | The config file (`config/config.json`) merged with built-in defaults, which supply the five required sections. `PUT /api/config/{path}` and `POST /api/config` can store any path, and it then appears here too. Scheduler settings are separate, under `/api/scheduler`. |
+| `data.location` | object | yes | Not read by the backend |
+| `data.location.zipCode` | string | yes | Example: `12345`. |
+| `data.location.city` | string | yes | Example: `ExampleCity`. |
+| `data.location.state` | string | yes | Example: `CO`. |
+| `data.wakeUpTime` | object | yes | Not read by the backend: the wake-up alarm is set under `/api/scheduler/wake-up` |
+| `data.wakeUpTime.defaultTime` | string | yes | 24-hour HH:MM. Example: `07:45`. |
+| `data.wakeUpTime.nextWakeUpTime` | string, nullable | yes | Set by `POST /api/config/wake-up-time` |
+| `data.homeStatus` | object | yes |  |
+| `data.homeStatus.status` | string | yes | In `GET /api/config` and `GET /api/config/homeStatus`, the computed status: `away` when set to away or today falls in an away period. One of: `home`, `away`. |
+| `data.homeStatus.awayPeriods` | array | yes |  |
+| `data.homeStatus.awayPeriods[]` | object |  |  |
+| `data.homeStatus.awayPeriods[].start` | string (date) | yes | Example: `2026-01-10`. |
+| `data.homeStatus.awayPeriods[].end` | string (date) | yes | Inclusive. Example: `2026-01-17`. |
+| `data.shadeScenes` | object | yes | The shade service reads only `enableRepeatCommands` and `repeatCommandCount`; scene times are set under `/api/scheduler` |
+| `data.shadeScenes.goodMorningTime` | string | yes | Example: `07:45`. |
+| `data.shadeScenes.goodAfternoonOffset` | integer | yes |  |
+| `data.shadeScenes.goodEveningOffset` | integer | yes |  |
+| `data.shadeScenes.goodNightOffset` | integer | yes |  |
+| `data.shadeScenes.riseAndShineTime` | string | yes | Example: `07:45`. |
+| `data.shadeScenes.letTheSunInDelay` | integer | yes |  |
+| `data.shadeScenes.startTheDayDelay` | integer | yes |  |
+| `data.shadeScenes.enableRepeatCommands` | boolean | yes |  |
+| `data.shadeScenes.repeatCommandCount` | integer | yes | Example: `2`. |
+| `data.music` | object | yes |  |
+| `data.music.defaultStation` | string | yes | A Pandora station id, read by the Pianobar service. Example: `123456789012345678`. |
+| `data.music.wakeUpWithMusic` | boolean | yes | Not read by the backend |
+| `data.music.wakeUpVolume` | integer | yes | Not read by the backend |
+| `data.music.keepConnected` | boolean | yes | As `GET /api/bluetooth/keep-connected` reports it |
+| `data.weather` | object | no | Read by the weather service, which has its own defaults when this is absent |
+| `data.weather.city` | string | no | Example: `ExampleCity`. |
+| `data.weather.latitude` | number | no | Example: `40`. |
+| `data.weather.longitude` | number | no | Example: `-105`. |
+| `data.weather.units` | string | no | Example: `imperial`. |
+| `data.weather.cacheTimeout` | integer | no | Milliseconds. Example: `300000`. |
+| `data.weather.requestTimeout` | integer | no | Milliseconds. Example: `10000`. |
+| `data.weather.useOneCallAPI` | boolean | no |  |
+| `data.weather.updateInterval` | integer | no | Milliseconds. Example: `300000`. |
+| `data.weather.manualCooldown` | integer | no | Milliseconds. Example: `10000`. |
+| `data.weather.dailyLimit` | integer | no | OpenWeatherMap calls a day. Example: `999`. |
+| `data.weather.pollInterval` | integer | no | Not read by the backend |
+| `data.cameras` | object | no | Read by the camera routes |
+| `data.cameras.hubUrl` | string | no | Where the live-video WebSocket connects. Example: `http://127.0.0.1:1984`. |
+| `data.cameras.frigateApiUrl` | string | no | Example: `http://127.0.0.1:5000`. |
+| `data.cameras.frigateUiUrl` | string | no | Sent to the page by `GET /api/cameras`. Example: `https://frigate.example:8971`. |
+| `data.cameras.batteryApi` | object | no | Used by `GET /api/cameras/battery/{cam}` |
+| `data.cameras.batteryApi.url` | string | no | Example: `http://bridge.example:5000`. |
+| `data.cameras.batteryApi.username` | string | no |  |
+| `data.cameras.batteryApi.password` | string, nullable | no | Never sent: `[hidden]`, or null when unset. One of: `[hidden]`. |
+| `data.cameras.list` | array | no |  |
+| `data.cameras.list[]` | object |  |  |
+| `data.cameras.list[].id` | string | yes | Example: `camera-1`. |
+| `data.cameras.list[].name` | string | yes | Example: `Camera 1`. |
+| `data.cameras.list[].mode` | string | yes | `wake` marks a battery camera, which `GET /api/cameras/battery/{cam}` serves. Example: `live`. |
+| `data.cameras.list[].frigate` | boolean | yes | True for cameras Frigate handles |
+| `data.alarm` | object | no |  |
+| `data.alarm.notifications` | object | no | Read by the alarm notification service, which pushes wake-up settings to the bedside alarm |
+| `data.alarm.notifications.enabled` | boolean | no |  |
+| `data.alarm.notifications.deviceUrl` | string | no | The bedside alarm's address. Example: `http://alarm.example:5000`. |
+| `data.alarm.notifications.timeout` | integer | no | Milliseconds. Example: `5000`. |
+| `data.alarm.notifications.maxRetries` | integer | no | Example: `3`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/config
 
-**Update multiple configuration values**
+**Change several settings**
 
-Bulk update multiple configuration settings
+Sets each path in `updates` as `PUT /api/config/{path}` would, then saves the file.
 
 **Request body** (required)
 
@@ -232,47 +337,106 @@ Bulk update multiple configuration settings
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `updates` | object | yes | Configuration updates as key-value pairs |
+| `updates` | object | yes | Dotted paths and their new values. May hold other fields too. Example: `{"music.keepConnected":true,"shadeScenes.repeatCommandCount":2}`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Configuration updated successfully |
-| 400 | Invalid request |
-| 500 | Update failed |
+| 200 | Saved |
+| 400 | `updates` is missing or not an object |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · SuccessMessage |  |  |
+| `success` | boolean | yes |  |
+| `message` | string | yes | What was done |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/config/{path}
 
-**Get specific configuration**
+**Get one setting**
 
-Retrieve configuration value by path (e.g., 'homeStatus')
+`homeStatus` comes with the computed status, as in `GET /api/config`. Passwords are sent as `[hidden]`.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `path` | path | string | yes | Configuration path |
+| `path` | path | string | yes | A dotted path into the settings Example: `homeStatus.awayPeriods`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Configuration value retrieved |
-| 404 | Configuration path not found |
-| 500 | Failed to get configuration |
+| 200 | The value |
+| 404 | The path doesn't exist, or its value is null |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | any | yes | The value at the path: any JSON value |
+
+**404** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### PUT /api/config/{path}
 
-**Update specific configuration**
+**Change one setting**
 
-Update a single configuration value by path
+Sets the value at a dotted path, creating any missing objects along it. `wakeUpTime.nextWakeUpTime` and `homeStatus.status` are saved at once; other changes are saved within a minute.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `path` | path | string | yes |  |
+| `path` | path | string | yes | A dotted path into the settings Example: `music.keepConnected`. |
 
 **Request body** (required)
 
@@ -280,21 +444,51 @@ Update a single configuration value by path
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `value` | any | yes | New configuration value |
+| `value` | any | yes | Any JSON value. Example: `true`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Configuration updated |
-| 400 | Invalid request |
-| 500 | Update failed |
+| 200 | Set |
+| 400 | `value` is missing |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `message` | string | yes | Example: `Updated configuration path 'music.keepConnected'`. |
+| `data` | any | yes | The value, as sent |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/config/wake-up-time
 
-**Set wake-up time**
+**Set tomorrow's wake-up time (unused)**
 
-Set wake-up alarm time for tomorrow
+Stores `wakeUpTime.nextWakeUpTime`, which nothing in the backend reads. The wake-up alarm is set with `PUT /api/scheduler/wake-up`.
 
 **Request body** (required)
 
@@ -302,20 +496,51 @@ Set wake-up alarm time for tomorrow
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `time` | string | yes | Wake-up time in 24-hour format (HH:MM). Pattern: `^\\d{2}:\\d{2}$`. Example: `07:00`. |
+| `time` | string | yes | 24-hour HH:MM. Pattern: `^\\d{2}:\\d{2}$`. Example: `07:00`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Wake-up time set successfully |
-| 400 | Invalid time format |
+| 200 | Stored |
+| 400 | `time` is missing or not HH:MM |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · SuccessMessage |  |  |
+| `success` | boolean | yes |  |
+| `message` | string | yes | What was done |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/config/home-status
 
-**Set home/away status**
+**Set home or away**
 
-Set whether user is home or away
+Sets the manual status and saves it. The computed status, which the scheduler uses, is `away` when this is `away` or today falls in an away period.
 
 **Request body** (required)
 
@@ -329,14 +554,45 @@ Set whether user is home or away
 
 | Code | Description |
 | --- | --- |
-| 200 | Home status updated |
-| 400 | Invalid status value |
+| 200 | Set |
+| 400 | `status` isn't `home` or `away` |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · SuccessMessage |  |  |
+| `success` | boolean | yes |  |
+| `message` | string | yes | What was done |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/config/away-periods
 
-**Add away period**
+**Add an away period**
 
-Add a scheduled away period
+Adds a period to `homeStatus.awayPeriods` and saves it. Both days count as away.
 
 **Request body** (required)
 
@@ -344,34 +600,96 @@ Add a scheduled away period
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `startDate` | string (date) | yes | Example: `2025-12-15`. |
-| `endDate` | string (date) | yes | Example: `2025-12-20`. |
+| `startDate` | string (date) | yes | Example: `2026-01-10`. |
+| `endDate` | string (date) | yes | The same day as `startDate` or later. Example: `2026-01-17`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Away period added |
-| 400 | Invalid dates |
+| 200 | Added |
+| 400 | A date is missing or not YYYY-MM-DD, or the start is after the end |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · SuccessMessage |  |  |
+| `success` | boolean | yes |  |
+| `message` | string | yes | What was done |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### DELETE /api/config/away-periods/{index}
 
-**Remove away period**
+**Remove an away period**
 
-Remove an away period by index
+Removes one period from `homeStatus.awayPeriods` and saves.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `index` | path | integer | yes |  |
+| `index` | path | integer | yes | Its position in `homeStatus.awayPeriods`, counting from 0 |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Away period removed |
-| 400 | Invalid index |
+| 200 | Removed |
+| 400 | `index` isn't a number, or is out of range |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · SuccessMessage |  |  |
+| `success` | boolean | yes |  |
+| `message` | string | yes | What was done |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ---
 
@@ -383,101 +701,426 @@ Weather data and forecasts
 
 **Get current weather**
 
-Retrieve current weather data from OpenWeatherMap
+From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes by default). If One Call fails, the last data is returned; with nothing cached the answer is 500, because the fallback to OpenWeatherMap's older API fails before it makes its request.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `refresh` | query | string | no | Force refresh from API (subject to quota limits) One of: `true`, `false`. |
+| `refresh` | query | string | no | `true` skips the cache and fetches now. The cooldown and daily limit aren't checked here: `GET /api/weather/can-refresh` reports them |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Current weather data |
-| 500 | Failed to get weather |
+| 200 | Current weather |
+| 500 | OpenWeatherMap failed with nothing cached, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object · WeatherCurrent | yes | Current conditions from One Call, in the configured units (`weather.units`; imperial gives °F and mph) |
+| `data.location` | object | yes |  |
+| `data.location.name` | string | yes | `weather.city` from the settings. Example: `ExampleCity`. |
+| `data.location.country` | string | yes | Always `US`. Example: `US`. |
+| `data.temperature` | object | yes |  |
+| `data.temperature.current` | integer | yes | Example: `21`. |
+| `data.temperature.feelsLike` | integer | yes | Example: `14`. |
+| `data.weather` | object · WeatherCondition | yes |  |
+| `data.weather.description` | string | yes | Example: `light snow`. |
+| `data.weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `data.weather.main` | string | yes | Example: `Snow`. |
+| `data.humidity` | number | yes | Percent |
+| `data.pressure` | number | yes | hPa |
+| `data.wind` | object | yes |  |
+| `data.wind.speed` | number | yes |  |
+| `data.wind.direction` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `data.cloudiness` | number | yes | Percent |
+| `data.visibility` | number | no | Metres. Absent when OpenWeatherMap gives none |
+| `data.uvIndex` | number | yes |  |
+| `data.dewPoint` | number | yes |  |
+| `data.currentTime` | string | yes | When OpenWeatherMap measured it: local time, with no zone. Example: `2026-12-10T01:00:00.000`. |
+| `data.lastUpdated` | string | yes | When the data was fetched: local time, with no zone. Example: `2026-12-10T01:04:12.345`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/weather/forecast
 
-**Get weather forecast**
+**Get the forecast**
 
-Retrieve weather forecast data
+From the same cached One Call data as `GET /api/weather/current`. If One Call fails with nothing cached, falls back to OpenWeatherMap's older 5-day API, whose answer is smaller: fields marked "One Call only" are absent, and those marked "Older API only" appear.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `refresh` | query | string | no | One of: `true`, `false`. |
+| `refresh` | query | string | no | `true` skips the cache and fetches now. The cooldown and daily limit aren't checked here |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Weather forecast data |
-| 500 | Failed to get forecast |
+| 200 | Forecast |
+| 500 | Both OpenWeatherMap APIs failed with nothing cached, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object · WeatherForecast | yes |  |
+| `data.location` | string | yes | Example: `ExampleCity, US`. |
+| `data.days` | array | yes | 8 days (One Call) or 5 to 6 (older API) |
+| `data.days[]` | object · WeatherDay |  |  |
+| `data.days[].date` | string (date) | yes | Local date |
+| `data.days[].dayOfWeek` | string | yes | Example: `Thu`. |
+| `data.days[].min` | integer | yes |  |
+| `data.days[].max` | integer | yes |  |
+| `data.days[].avg` | integer | yes | Midway between min and max (One Call), or the mean of the 3-hour steps (older API) |
+| `data.days[].morning` | integer | no | One Call only |
+| `data.days[].day` | integer | no | One Call only |
+| `data.days[].evening` | integer | no | One Call only |
+| `data.days[].night` | integer | no | One Call only |
+| `data.days[].weatherMain` | string | yes | A description, despite the name. Example: `light snow`. |
+| `data.days[].weatherCategory` | string | no | One Call only. Example: `Snow`. |
+| `data.days[].icon` | string | yes | Example: `13d`. |
+| `data.days[].precipitationProbability` | integer | yes | Percent |
+| `data.days[].rainfall` | number | no | One Call only. mm |
+| `data.days[].snowfall` | number | no | One Call only. mm |
+| `data.days[].humidity` | number | no | One Call only. Percent |
+| `data.days[].pressure` | number | no | One Call only. hPa |
+| `data.days[].windSpeed` | number | no | One Call only |
+| `data.days[].windDirection` | number | no | One Call only. Degrees |
+| `data.days[].windGust` | number | no | One Call only |
+| `data.days[].cloudiness` | number | no | One Call only. Percent |
+| `data.days[].uvIndex` | number | no | One Call only |
+| `data.days[].dewPoint` | number | no | One Call only |
+| `data.days[].moonPhase` | number | no | One Call only. 0 and 1 are new moon, 0.5 full |
+| `data.days[].sunrise` | string (date-time) | no | One Call only. UTC |
+| `data.days[].sunset` | string (date-time) | no | One Call only. UTC |
+| `data.days[].summary` | string | no | One Call only |
+| `data.days[].hourly` | array | yes | The hours of this day within the next 48 (One Call): empty for later days |
+| `data.days[].hourly[]` | object · WeatherHour |  | One hour (One Call) or one 3-hour step (older API) |
+| `data.days[].hourly[].timestamp` | string | yes | Local time with no zone (One Call), or local time marked `Z` (older API) |
+| `data.days[].hourly[].time` | string | yes | Example: `3 PM`. |
+| `data.days[].hourly[].temperature` | integer | yes |  |
+| `data.days[].hourly[].feelsLike` | integer | yes |  |
+| `data.days[].hourly[].humidity` | number | yes | Percent |
+| `data.days[].hourly[].pressure` | number | yes | hPa |
+| `data.days[].hourly[].weather` | object · WeatherCondition | yes |  |
+| `data.days[].hourly[].weather.description` | string | yes | Example: `light snow`. |
+| `data.days[].hourly[].weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `data.days[].hourly[].weather.main` | string | yes | Example: `Snow`. |
+| `data.days[].hourly[].windSpeed` | number | yes |  |
+| `data.days[].hourly[].windDirection` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `data.days[].hourly[].windGust` | number | no | One Call only; 0 when OpenWeatherMap gives none |
+| `data.days[].hourly[].cloudiness` | number | yes | Percent |
+| `data.days[].hourly[].uvIndex` | number | no | One Call only |
+| `data.days[].hourly[].dewPoint` | number | no | One Call only |
+| `data.days[].hourly[].precipitationProbability` | integer | yes | Percent |
+| `data.days[].hourly[].rainfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `data.days[].hourly[].snowfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `data.days[].hourly[].visibility` | number | no | One Call only. Metres; 10000 when OpenWeatherMap gives none |
+| `data.allHourly` | array | no | One Call only. The next 48 hours |
+| `data.allHourly[]` | object · WeatherHour |  | One hour (One Call) or one 3-hour step (older API) |
+| `data.allHourly[].timestamp` | string | yes | Local time with no zone (One Call), or local time marked `Z` (older API) |
+| `data.allHourly[].time` | string | yes | Example: `3 PM`. |
+| `data.allHourly[].temperature` | integer | yes |  |
+| `data.allHourly[].feelsLike` | integer | yes |  |
+| `data.allHourly[].humidity` | number | yes | Percent |
+| `data.allHourly[].pressure` | number | yes | hPa |
+| `data.allHourly[].weather` | object · WeatherCondition | yes |  |
+| `data.allHourly[].weather.description` | string | yes | Example: `light snow`. |
+| `data.allHourly[].weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `data.allHourly[].weather.main` | string | yes | Example: `Snow`. |
+| `data.allHourly[].windSpeed` | number | yes |  |
+| `data.allHourly[].windDirection` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `data.allHourly[].windGust` | number | no | One Call only; 0 when OpenWeatherMap gives none |
+| `data.allHourly[].cloudiness` | number | yes | Percent |
+| `data.allHourly[].uvIndex` | number | no | One Call only |
+| `data.allHourly[].dewPoint` | number | no | One Call only |
+| `data.allHourly[].precipitationProbability` | integer | yes | Percent |
+| `data.allHourly[].rainfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `data.allHourly[].snowfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `data.allHourly[].visibility` | number | no | One Call only. Metres; 10000 when OpenWeatherMap gives none |
+| `data.hourly` | array | no | One Call only. The next 48 hours, flat |
+| `data.hourly[]` | object |  |  |
+| `data.hourly[].datetime` | string (date-time) | yes | Local time, though marked `Z` |
+| `data.hourly[].temperature` | integer | yes |  |
+| `data.hourly[].feelsLike` | integer | yes |  |
+| `data.hourly[].humidity` | number | yes |  |
+| `data.hourly[].pressure` | number | yes |  |
+| `data.hourly[].description` | string | yes |  |
+| `data.hourly[].icon` | string | yes |  |
+| `data.hourly[].main` | string | yes |  |
+| `data.hourly[].windSpeed` | number | yes |  |
+| `data.hourly[].windDirection` | number | yes |  |
+| `data.hourly[].cloudiness` | number | yes |  |
+| `data.hourly[].uvIndex` | number | yes |  |
+| `data.hourly[].precipitationProbability` | integer | yes |  |
+| `data.hourly[].rainfall` | number | yes |  |
+| `data.hourly[].snowfall` | number | yes |  |
+| `data.forecasts` | array | yes | One a day (One Call) or one every 3 hours (older API) |
+| `data.forecasts[]` | object |  |  |
+| `data.forecasts[].datetime` | string (date-time) | yes | Local time, though marked `Z` |
+| `data.forecasts[].temperature` | integer | yes |  |
+| `data.forecasts[].tempMin` | integer | no | One Call only |
+| `data.forecasts[].tempMax` | integer | no | One Call only |
+| `data.forecasts[].feelsLike` | integer | no | Older API only |
+| `data.forecasts[].humidity` | number | no | Older API only |
+| `data.forecasts[].pressure` | number | no | Older API only |
+| `data.forecasts[].description` | string | yes |  |
+| `data.forecasts[].icon` | string | yes |  |
+| `data.forecasts[].main` | string | yes |  |
+| `data.forecasts[].windSpeed` | number | no | Older API only |
+| `data.forecasts[].windDirection` | number | no | Older API only |
+| `data.forecasts[].cloudiness` | number | yes |  |
+| `data.forecasts[].precipitationProbability` | integer | yes |  |
+| `data.forecasts[].rainfall` | number | yes |  |
+| `data.forecasts[].snowfall` | number | no | Older API only |
+| `data.alerts` | array | no | One Call only |
+| `data.alerts[]` | object · WeatherAlert |  | A weather alert, with a severity worked out from its name |
+| `data.alerts[].id` | string | yes |  |
+| `data.alerts[].event` | string | yes | Example: `Winter Storm Warning`. |
+| `data.alerts[].description` | string | no |  |
+| `data.alerts[].start` | string (date-time) | yes |  |
+| `data.alerts[].end` | string (date-time) | yes |  |
+| `data.alerts[].sender` | string | no |  |
+| `data.alerts[].severity` | string | yes | One of: `severe`, `moderate`, `advisory`. |
+| `data.alerts[].color` | string | yes | One of: `red`, `yellow`, `blue`. |
+| `data.alerts[].urgency` | string | yes | One of: `immediate`, `prepare`, `monitor`. |
+| `data.alerts[].tags` | array | yes |  |
+| `data.alerts[].tags[]` | string |  |  |
+| `data.alerts[].startFormatted` | string | yes | Example: `Thu, Dec 10, 3:00 PM`. |
+| `data.alerts[].endFormatted` | string | yes |  |
+| `data.alerts[].isActive` | boolean | yes |  |
+| `data.alerts[].isMountainRelevant` | boolean | yes | The name mentions snow, wind, winter, avalanche, freeze or cold |
+| `data.lastUpdated` | string (date-time) | yes | When the data was formatted (UTC) |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/weather/sun-times
 
-**Get sunrise/sunset times**
+**Get sunrise, sunset and twilight times**
 
-Get sun-related times including civil twilight
+From sunrise-sunset.org for the house's coordinates, cached for 24 hours in `data/cache/sun_times_cache.json`.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `date` | query | string (date) | no | Date in YYYY-MM-DD format |
+| `date` | query | string | no | Without it, today. A YYYY-MM-DD date is read as midnight UTC, so west of UTC (as at the house) this returns the day before Example: `2026-06-21`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Sun times data |
-| 400 | Invalid date format |
-| 500 | Failed to get sun times |
+| 200 | Sun times |
+| 400 | `date` can't be read as a date |
+| 500 | sunrise-sunset.org failed, with nothing cached for the day |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.date` | string (date) | yes | The day looked up |
+| `data.sunrise` | integer | yes | Milliseconds since the epoch |
+| `data.sunset` | integer | yes | Milliseconds since the epoch |
+| `data.sunriseTime` | string | yes | Local time. Example: `7:12 AM`. |
+| `data.sunsetTime` | string | yes | Local time. Example: `4:38 PM`. |
+| `data.civilTwilightBegin` | string (date-time) | yes |  |
+| `data.civilTwilightEnd` | string (date-time) | yes |  |
+| `data.nauticalTwilightBegin` | string (date-time) | yes |  |
+| `data.nauticalTwilightEnd` | string (date-time) | yes |  |
+| `data.astronomicalTwilightBegin` | string (date-time) | yes |  |
+| `data.astronomicalTwilightEnd` | string (date-time) | yes |  |
+| `data.solarNoon` | string (date-time) | yes |  |
+| `data.dayLength` | integer | yes | Seconds |
+| `data.cached_at` | integer | no | Only when served from the cache file (ms) |
+| `data.expires_at` | integer | no | Only when served from the cache file (ms) |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/weather/temperatures
 
-**Get all temperatures**
+**Get temperatures from every source**
 
-Get outdoor temperature and indoor sensor data (Govee integration pending)
+The Govee sensors' latest readings (from `data/govee_readings.json`, written by the Govee reader) and the weather service's outdoor temperature. Each sensor's room name becomes a field of `data` holding its °F reading.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Temperature data from all sources |
+| 200 | Temperatures |
+| 500 | The weather service failed with nothing cached, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes | Example: `{"outdoor":21.5,"bedroom":66.2,"humidity":{"bedroom":38.5},"sensors":{},"updated":"2026-12-10T01:00:00"}`. |
+| `data.outdoor` | number, nullable | yes | °F. A sensor named `outdoor` replaces the weather service's reading |
+| `data.humidity` | object | yes | Percent, keyed by room. Example: `{"bedroom":38.5}`. |
+| `data.humidity.*` | number, nullable |  |  |
+| `data.sensors` | object | yes | Keyed by room |
+| `data.sensors.*` | object · GoveeSensor |  | One Govee sensor's latest reading |
+| `data.sensors.*.label` | string | no | Display name. Example: `Bedroom`. |
+| `data.sensors.*.temp_f` | number, nullable | yes |  |
+| `data.sensors.*.humidity` | number, nullable | yes | Percent |
+| `data.sensors.*.battery` | number, nullable | yes | Percent |
+| `data.sensors.*.rssi` | number, nullable | yes | Signal strength, dBm |
+| `data.sensors.*.lastSeen` | string, nullable | yes | Local time, with no zone. Example: `2026-12-10T01:00:00`. |
+| `data.sensors.*.stale` | boolean | yes | No reading for 5 minutes, or never |
+| `data.updated` | string, nullable | yes | When the Govee reader last wrote its file: local time, with no zone |
+| `data.*` | number, nullable |  | °F, one field per room |
+| `note` | string | no | Only when the Govee readings file can't be read |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/weather/usage
 
-**Get API usage statistics**
+**Get OpenWeatherMap usage**
 
-Get OpenWeatherMap API usage stats for quota monitoring
+Today's OpenWeatherMap calls against the daily limit. The count resets each day.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | API usage statistics |
+| 200 | Usage |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.dailyCount` | integer | yes | Example: `120`. |
+| `data.dailyLimit` | integer | yes | Example: `999`. |
+| `data.remaining` | integer | yes | Example: `879`. |
+| `data.usagePercent` | number | yes | To one decimal place. Example: `12`. |
+| `data.status` | string | yes | From 70% and 90% used. One of: `Well within limits`, `Monitor usage`, `Approaching limit`. |
+| `data.statusColor` | string | yes | One of: `green`, `yellow`, `red`. |
+| `data.estimatedMonthlyCost` | number | yes | Today's calls × $0.001: it resets each day, despite the name. Example: `0.12`. |
+| `data.lastUpdated` | integer, nullable | yes | Minutes since the last OpenWeatherMap fetch, or null before the first |
+| `data.manualRefreshStatus` | object · WeatherRefreshStatus | yes | Whether the page may offer a manual refresh: after the cooldown (`weather.manualCooldown`), and while fewer than 900 calls have been made today |
+| `data.manualRefreshStatus.allowed` | boolean | yes |  |
+| `data.manualRefreshStatus.reason` | string | yes | One of: `allowed`, `cooldown`, `daily_limit`. |
+| `data.manualRefreshStatus.cooldownRemaining` | integer | yes | Seconds |
+| `data.manualRefreshStatus.dailyUsage` | integer | yes |  |
+| `data.manualRefreshStatus.dailyLimit` | integer | yes |  |
+| `data.manualRefreshStatus.usagePercent` | number | yes |  |
+| `data.cacheAge` | integer, nullable | yes | Seconds since the last fetch, or null before the first |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/weather/can-refresh
 
-**Check if manual refresh allowed**
-
-Check if manual weather refresh is allowed based on quota limits
+**Check whether a manual refresh is allowed**
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
 | 200 | Refresh status |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object · WeatherRefreshStatus | yes | Whether the page may offer a manual refresh: after the cooldown (`weather.manualCooldown`), and while fewer than 900 calls have been made today |
+| `data.allowed` | boolean | yes |  |
+| `data.reason` | string | yes | One of: `allowed`, `cooldown`, `daily_limit`. |
+| `data.cooldownRemaining` | integer | yes | Seconds |
+| `data.dailyUsage` | integer | yes |  |
+| `data.dailyLimit` | integer | yes |  |
+| `data.usagePercent` | number | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/weather/map-tile/{layer}/{z}/{x}/{y}
 
-**Proxy weather map tiles**
+**Get a weather map tile**
 
-Secure proxy for OpenWeatherMap tile layers (hides API key)
+Fetches the tile from OpenWeatherMap with the server's API key, so the page never sees the key, and streams it back with a 10-minute cache header. OpenWeatherMap's status isn't checked: whatever it sends comes back as 200 `image/png`, so a failed tile can arrive as a 200 with an error body.
 
 **Parameters**
 
@@ -485,15 +1128,16 @@ Secure proxy for OpenWeatherMap tile layers (hides API key)
 | --- | --- | --- | --- | --- |
 | `layer` | path | string | yes | One of: `precipitation_new`, `clouds_new`, `pressure_new`, `temp_new`, `wind_new`. |
 | `z` | path | integer | yes | Zoom level Minimum: 0. Maximum: 18. |
-| `x` | path | integer | yes | Tile X coordinate |
-| `y` | path | integer | yes | Tile Y coordinate |
+| `x` | path | integer | yes | Tile column, passed on unchecked |
+| `y` | path | integer | yes | Tile row, passed on unchecked |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Map tile image |
-| 400 | Invalid parameters |
+| 200 | The tile, or whatever OpenWeatherMap sent |
+| 400 | `layer` isn't one of the five, or `z` isn't 0 to 18 |
+| 500 | No API key is configured, or the tile request failed or took over 10 seconds |
 
 **200** response:
 
@@ -502,6 +1146,26 @@ Secure proxy for OpenWeatherMap tile layers (hides API key)
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | (body) | string (binary) |  |  |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ---
 
@@ -4853,26 +5517,44 @@ Frigate's HLS recording of one camera between two times, for hls.js. Start with 
 
 ## State
 
-Application state persistence
+A small key-value store in `data/cache/app_state.json`. Nothing calls it today.
 
 ### GET /api/state
 
-**Get application state**
+**Get the stored state**
 
-Get current application state
+Every key stored in `data/cache/app_state.json`. Nothing calls the State routes today.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Application state |
-| 500 | Failed to read state |
+| 200 | The stored keys |
+| 500 | The state file couldn't be read |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | May hold other fields too. |
+| `lastUpdated` | integer | yes | The last write (ms since the epoch) |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · Error |  | An error with only a message |
+| `error` | string | yes | What went wrong |
 
 ### PUT /api/state
 
-**Bulk update state**
+**Store several keys**
 
-Update multiple state keys at once
+Stores each key in the body; `lastUpdated` is ignored.
 
 **Request body** (required)
 
@@ -4880,26 +5562,45 @@ Update multiple state keys at once
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| (body) | object |  | State updates as key-value pairs |
+| (body) | object |  | Keys and their values. May hold other fields too. Example: `{"someKey":"some value"}`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | State updated |
-| 500 | Update failed |
+| 200 | Stored |
+| 500 | The request had no JSON body, or the state file couldn't be read or written |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `updates` | object | yes | The body, as sent. May hold other fields too. |
+| `lastUpdated` | integer | yes | ms since the epoch |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · Error |  | An error with only a message |
+| `error` | string | yes | What went wrong |
 
 ### PUT /api/state/{key}
 
-**Update specific state key**
+**Store one key**
 
-Update a single state value
+Stores `value` under `key`. Without `value`, the key is removed.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `key` | path | string | yes |  |
+| `key` | path | string | yes | Example: `someKey`. |
 
 **Request body** (required)
 
@@ -4907,32 +5608,53 @@ Update a single state value
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `value` | any | yes | New state value |
+| `value` | any | no | Any JSON value. Example: `some value`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | State key updated |
-| 500 | Update failed |
+| 200 | Stored |
+| 500 | The request had no JSON body, or the state file couldn't be read or written |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `key` | string | yes | Example: `someKey`. |
+| `value` | any | no | As sent; absent when the key was removed |
+| `lastUpdated` | integer | yes | ms since the epoch |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · Error |  | An error with only a message |
+| `error` | string | yes | What went wrong |
 
 ---
 
 ## Monitoring
 
-System monitoring and metrics
+Which metrics providers and alert platforms are set up, and ShadeCommander's health. Nothing in the frontend calls these routes.
 
 ### GET /metrics
 
-**Prometheus metrics endpoint**
+**Prometheus metrics**
 
-Get Prometheus-formatted metrics for monitoring
+Every metric in Prometheus's text format, for Prometheus to scrape.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Prometheus metrics |
+| 200 | Metrics |
+| 500 | The metrics couldn't be gathered: the body is `Error generating metrics` |
 
 **200** response:
 
@@ -4942,139 +5664,311 @@ Get Prometheus-formatted metrics for monitoring
 | --- | --- | --- | --- |
 | (body) | string |  |  |
 
+**500** response:
+
+`text/plain`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | string |  |  |
+
 ### GET /api/monitoring/status
 
-**Get monitoring provider status**
+**Check the monitoring providers**
 
-Get status of all monitoring providers (Prometheus, New Relic, Splunk, etc.)
+Sends a `monitoring_health_check` gauge through the metrics providers in use, once per provider. A failed send is only logged, so every provider in use is reported healthy.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Monitoring status |
+| 200 | Provider status |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.prometheus` | object | yes |  |
+| `data.prometheus.enabled` | boolean | yes |  |
+| `data.prometheus.status` | string | yes | One of: `healthy`, `error`. |
+| `data.multiVendor` | object | yes |  |
+| `data.multiVendor.providers` | object · MetricsProviders | yes | The metrics providers in use, keyed by name: any of `datadog`, `splunk`, `newrelic`, `elasticsearch`, `honeycomb`, and always `console` |
+| `data.multiVendor.providers.*` | object |  |  |
+| `data.multiVendor.providers.*.enabled` | boolean | yes |  |
+| `data.multiVendor.providers.*.type` | string | yes | Example: `datadog`. |
+| `data.multiVendor.healthChecks` | object | yes | Keyed by provider |
+| `data.multiVendor.healthChecks.*` | object |  |  |
+| `data.multiVendor.healthChecks.*.status` | string | yes | `healthy` for every provider in use: a failed send is only logged. One of: `healthy`, `disabled`, `error`. |
+| `data.multiVendor.healthChecks.*.error` | string | no | Only when `status` is `error` |
+| `data.multiVendor.healthChecks.*.lastCheck` | string (date-time) | yes |  |
+| `data.multiVendor.totalEnabled` | integer | yes |  |
+| `data.summary` | object | yes |  |
+| `data.summary.totalProviders` | integer | yes | Counting Prometheus |
+| `data.summary.enabledProviders` | integer | yes | Counting Prometheus |
+| `data.summary.healthyProviders` | integer | yes | Counting Prometheus |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithDetails |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What was being attempted |
+| `details` | string | yes | What went wrong |
 
 ### GET /api/monitoring/shadecommander-health
 
-**ShadeCommander health check**
+**Check ShadeCommander now**
 
-Deep health check of ShadeCommander microservice
+Calls ShadeCommander's `/health` (5-second timeout) and sends the result to the metrics providers in use, plus an event when it's degraded or down. Answers 200 either way: `success` is false when ShadeCommander is down. The background monitor runs the same check every 30 seconds (`GET /api/monitoring/shadecommander-stats`).
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Health check result |
+| 200 | The check's result |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | False when ShadeCommander is down |
+| `data` | object | yes |  |
+| `data.status` | string | yes | `healthy` needs the Arduino connected and the database reachable. One of: `healthy`, `degraded`, `down`. |
+| `data.responseTime` | integer | yes | Milliseconds |
+| `data.httpStatus` | integer | no | Only when ShadeCommander answered |
+| `data.error` | string | no | Only when down |
+| `data.errorType` | string | no | Only when down: `TIMEOUT`, a network error code, or `CONNECTION_ERROR`. Example: `ECONNREFUSED`. |
+| `data.details` | object · ShadeCommanderHealthDetails | yes | From ShadeCommander's `/health`; all null when it's down |
+| `data.details.fastapi_responding` | boolean | yes |  |
+| `data.details.arduino_connected` | boolean, nullable | yes |  |
+| `data.details.database_accessible` | boolean, nullable | yes |  |
+| `data.details.last_command_time` | string, nullable | yes |  |
+| `data.details.uptime_seconds` | number, nullable | yes |  |
+| `data.details.overall_status` | string | yes | ShadeCommander's own status, or `unreachable`. Example: `healthy`. |
+| `data.lastCheck` | string (date-time) | yes |  |
+| `data.endpoint` | string | yes | ShadeCommander's health URL |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/monitoring/shadecommander-stats
 
-**ShadeCommander statistics**
+**Get the ShadeCommander monitor's history**
 
-Get ShadeCommander monitoring statistics and history
+The background monitor's last check and counts over its last 20 checks. Before its first check, only `message`.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Statistics |
+| 200 | Stats |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.message` | string | no | Only before the first check. Example: `No health checks performed yet`. |
+| `data.isRunning` | boolean | no |  |
+| `data.checkInterval` | integer | no | Milliseconds. Example: `30000`. |
+| `data.consecutiveFailures` | integer | no |  |
+| `data.lastHealthyTime` | string (date-time), nullable | no |  |
+| `data.totalChecks` | integer | no | Kept, up to 100 |
+| `data.recentStats` | object | no | Over the last 20 checks |
+| `data.recentStats.totalChecks` | integer | yes |  |
+| `data.recentStats.healthy` | integer | yes |  |
+| `data.recentStats.degraded` | integer | yes |  |
+| `data.recentStats.down` | integer | yes |  |
+| `data.recentStats.healthyPercentage` | integer | yes |  |
+| `data.recentStats.avgResponseTime` | integer | yes | Milliseconds |
+| `data.latestCheck` | object · ShadeCommanderCheck | no | One check by the background ShadeCommander monitor |
+| `data.latestCheck.timestamp` | string (date-time) | yes |  |
+| `data.latestCheck.status` | string | yes | One of: `healthy`, `degraded`, `down`. |
+| `data.latestCheck.responseTime` | integer | yes | Milliseconds |
+| `data.latestCheck.error` | string | no | Only when down |
+| `data.latestCheck.errorType` | string | no | Only when down |
+| `data.latestCheck.details` | object · ShadeCommanderHealthDetails | yes | From ShadeCommander's `/health`; all null when it's down |
+| `data.latestCheck.details.fastapi_responding` | boolean | yes |  |
+| `data.latestCheck.details.arduino_connected` | boolean, nullable | yes |  |
+| `data.latestCheck.details.database_accessible` | boolean, nullable | yes |  |
+| `data.latestCheck.details.last_command_time` | string, nullable | yes |  |
+| `data.latestCheck.details.uptime_seconds` | number, nullable | yes |  |
+| `data.latestCheck.details.overall_status` | string | yes | ShadeCommander's own status, or `unreachable`. Example: `healthy`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/monitoring/notifications/status
 
-**Notification service status**
+**Get the alert platforms**
 
-Get notification service status
+Which alert platforms are set up. A platform is enabled when its environment variables are set.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Notification status |
+| 200 | Status |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.initialized` | boolean | yes |  |
+| `data.enabledPlatforms` | array | yes |  |
+| `data.enabledPlatforms[]` | string |  | One of: `telegram`, `discord`, `pagerduty`. |
+| `data.configuration` | object | yes |  |
+| `data.configuration.telegram` | object · Enabled | yes |  |
+| `data.configuration.telegram.enabled` | boolean | yes |  |
+| `data.configuration.discord` | object · Enabled | yes |  |
+| `data.configuration.discord.enabled` | boolean | yes |  |
+| `data.configuration.pagerduty` | object · Enabled | yes |  |
+| `data.configuration.pagerduty.enabled` | boolean | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/monitoring/notifications/test
 
-**Test notification**
+**Send a test alert**
 
-Send a test notification
+Sends a test alert to every enabled platform. The top-level `success` is always true: `data.success` says whether any platform took it.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Test notification sent |
+| 200 | Sent, or not: check `data.success` |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.success` | boolean | yes | True when at least one platform took it |
+| `data.error` | string | no | Only when no platform is enabled. Example: `No platforms configured`. |
+| `data.platforms` | object | no | Keyed by platform |
+| `data.platforms.*` | object |  |  |
+| `data.platforms.*.success` | boolean | yes |  |
+| `data.platforms.*.messageId` | integer | no | Telegram only |
+| `data.platforms.*.dedupKey` | string | no | PagerDuty only |
+| `data.platforms.*.message` | string | no | PagerDuty only |
+| `data.platforms.*.error` | string | no |  |
+| `data.successCount` | integer | no |  |
+| `data.totalPlatforms` | integer | no |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/monitoring/metrics-stats
 
-**Get metrics statistics**
+**Get example metrics numbers**
 
-Get metrics collection statistics
+Fixed example numbers written in the code, not measurements.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Metrics statistics |
+| 200 | The fixed numbers |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.last24Hours` | object | yes |  |
+| `data.last24Hours.totalMetrics` | integer | yes |  |
+| `data.last24Hours.httpRequests` | integer | yes |  |
+| `data.last24Hours.weatherApiCalls` | integer | yes |  |
+| `data.last24Hours.shadeControls` | integer | yes |  |
+| `data.last24Hours.musicControls` | integer | yes |  |
+| `data.last24Hours.bluetoothEvents` | integer | yes |  |
+| `data.providerCosts` | object | yes |  |
+| `data.providerCosts.estimated` | object | yes | Keyed by provider: `datadog`, `newrelic`, `splunk`, `elasticsearch` |
+| `data.providerCosts.estimated.*` | object |  |  |
+| `data.providerCosts.estimated.*.metrics` | integer | no |  |
+| `data.providerCosts.estimated.*.dataPoints` | integer | no |  |
+| `data.providerCosts.estimated.*.events` | integer | no |  |
+| `data.providerCosts.estimated.*.documents` | integer | no |  |
+| `data.providerCosts.estimated.*.estimatedCost` | number | yes |  |
+| `data.performance` | object | yes |  |
+| `data.performance.averageLatency` | string | yes | Example: `< 5ms`. |
+| `data.performance.successRate` | string | yes | Example: `99.9%`. |
+| `data.performance.lastError` | string, nullable | yes | Always null |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithDetails |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What was being attempted |
+| `details` | string | yes | What went wrong |
 
 ### POST /api/monitoring/test-metric
 
-**Send test metric**
+**Send a test metric**
 
-Send a test metric to all providers
-
-**Request body** (optional)
-
-`application/json`
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `name` | string | no | Default: `test_metric`. |
-| `value` | number | no | Default: `1`. |
-| `type` | string | no | One of: `gauge`, `counter`, `histogram`. Default: `gauge`. |
-
-**Responses**
-
-| Code | Description |
-| --- | --- |
-| 200 | Test metric sent |
-
-### POST /api/monitoring/test-event
-
-**Send test event**
-
-Send a test event to all providers
-
-**Request body** (optional)
-
-`application/json`
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `title` | string | no | Default: `Test Event`. |
-| `text` | string | no | Default: `This is a test event from the monitoring API`. |
-| `level` | string | no | One of: `info`, `warning`, `error`. Default: `info`. |
-
-**Responses**
-
-| Code | Description |
-| --- | --- |
-| 200 | Test event sent |
-
-### GET /api/monitoring/config
-
-**Get monitoring configuration**
-
-Get current monitoring configuration and enabled providers
-
-**Responses**
-
-| Code | Description |
-| --- | --- |
-| 200 | Monitoring configuration |
-
-### POST /api/monitoring/business-event
-
-**Record business event**
-
-Record an important business/automation event
+Sends one metric, tagged as a test, through every metrics provider in use. A failed send is only logged: the answer is 200 either way.
 
 **Request body** (required)
 
@@ -5082,29 +5976,266 @@ Record an important business/automation event
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `event_type` | string | yes | Type of event (e.g., 'scene_executed', 'shade_failure') |
-| `description` | string | no |  |
-| `metadata` | object | no |  |
-| `level` | string | no | One of: `info`, `warning`, `error`. Default: `info`. |
+| `name` | string | no | Default: `test_metric`. |
+| `value` | number | no | Default: `1`. |
+| `type` | string | no | Such as `gauge`, `counter` or `histogram`. Default: `gauge`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Event recorded |
-| 400 | Invalid request |
+| 200 | Sent |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.metric` | object | yes |  |
+| `data.metric.name` | string | yes |  |
+| `data.metric.value` | number | yes |  |
+| `data.metric.type` | string | yes |  |
+| `data.duration` | string | yes | Example: `12ms`. |
+| `data.timestamp` | string (date-time) | yes |  |
+| `data.providers` | object · MetricsProviders | yes | The metrics providers in use, keyed by name: any of `datadog`, `splunk`, `newrelic`, `elasticsearch`, `honeycomb`, and always `console` |
+| `data.providers.*` | object |  |  |
+| `data.providers.*.enabled` | boolean | yes |  |
+| `data.providers.*.type` | string | yes | Example: `datadog`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithDetails |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What was being attempted |
+| `details` | string | yes | What went wrong |
+
+### POST /api/monitoring/test-event
+
+**Send a test event**
+
+Sends one event, tagged as a test, through every metrics provider in use. A failed send is only logged: the answer is 200 either way.
+
+**Request body** (required)
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `title` | string | no | Default: `Test Event`. |
+| `text` | string | no | Default: `This is a test event from the monitoring API`. |
+| `level` | string | no | Such as `info`, `warning` or `error`. Default: `info`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Sent |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.event` | object | yes |  |
+| `data.event.title` | string | yes |  |
+| `data.event.text` | string | yes |  |
+| `data.event.level` | string | yes |  |
+| `data.duration` | string | yes | Example: `12ms`. |
+| `data.timestamp` | string (date-time) | yes |  |
+| `data.providers` | object · MetricsProviders | yes | The metrics providers in use, keyed by name: any of `datadog`, `splunk`, `newrelic`, `elasticsearch`, `honeycomb`, and always `console` |
+| `data.providers.*` | object |  |  |
+| `data.providers.*.enabled` | boolean | yes |  |
+| `data.providers.*.type` | string | yes | Example: `datadog`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithDetails |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What was being attempted |
+| `details` | string | yes | What went wrong |
+
+### GET /api/monitoring/config
+
+**Get the monitoring settings**
+
+Whether each provider's environment variables are set; no keys are sent. A provider can be enabled here yet not in use: `GET /api/monitoring/dashboard` lists those in use.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Settings |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.prometheus` | object | yes |  |
+| `data.prometheus.enabled` | boolean | yes |  |
+| `data.prometheus.endpoint` | string | yes | Example: `/metrics`. |
+| `data.providers` | object | yes |  |
+| `data.providers.datadog` | object · ProviderSettings | yes |  |
+| `data.providers.datadog.enabled` | boolean | yes | Its required environment variables are set |
+| `data.providers.datadog.configured` | boolean | yes | All its environment variables are set |
+| `data.providers.splunk` | object · ProviderSettings | yes |  |
+| `data.providers.splunk.enabled` | boolean | yes | Its required environment variables are set |
+| `data.providers.splunk.configured` | boolean | yes | All its environment variables are set |
+| `data.providers.newrelic` | object · ProviderSettings | yes |  |
+| `data.providers.newrelic.enabled` | boolean | yes | Its required environment variables are set |
+| `data.providers.newrelic.configured` | boolean | yes | All its environment variables are set |
+| `data.providers.elasticsearch` | object · ProviderSettings | yes |  |
+| `data.providers.elasticsearch.enabled` | boolean | yes | Its required environment variables are set |
+| `data.providers.elasticsearch.configured` | boolean | yes | All its environment variables are set |
+| `data.providers.honeycomb` | object · ProviderSettings | yes |  |
+| `data.providers.honeycomb.enabled` | boolean | yes | Its required environment variables are set |
+| `data.providers.honeycomb.configured` | boolean | yes | All its environment variables are set |
+| `data.settings` | object | yes |  |
+| `data.settings.samplingRate` | number | yes | Example: `1`. |
+| `data.settings.eventSamplingRate` | number | yes | Example: `1`. |
+| `data.settings.consoleMetrics` | boolean | yes |  |
+| `data.settings.debugMetrics` | boolean | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithDetails |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What was being attempted |
+| `details` | string | yes | What went wrong |
+
+### POST /api/monitoring/business-event
+
+**Record an automation event**
+
+Sends an event titled `Home Automation: <event_type>` through every metrics provider in use, and counts it as a business metric. A failed send is only logged.
+
+**Request body** (required)
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `event_type` | string | yes | Example: `scene_executed`. |
+| `description` | string | no | Defaults to `<event_type> event occurred` |
+| `metadata` | object | no | Added to the event's tags. May hold other fields too. |
+| `level` | string | no | Such as `info`, `warning` or `error`. Default: `info`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Recorded |
+| 400 | `event_type` is missing |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.event_type` | string | yes |  |
+| `data.description` | string | yes |  |
+| `data.level` | string | yes |  |
+| `data.timestamp` | string (date-time) | yes |  |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithDetails |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What was being attempted |
+| `details` | string | yes | What went wrong |
 
 ### GET /api/monitoring/dashboard
 
-**Get monitoring dashboard data**
+**Get the monitoring dashboard**
 
-Get comprehensive dashboard data for all monitoring providers
+The providers in use, with links. Nothing is checked: every provider is reported healthy, and `alerts` and `recentEvents` are always empty.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Dashboard data |
+| 200 | Dashboard |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.overview` | object | yes |  |
+| `data.overview.totalProviders` | integer | yes | Counting Prometheus |
+| `data.overview.enabledProviders` | integer | yes | Counting Prometheus |
+| `data.overview.healthyProviders` | integer | yes | Same as `enabledProviders`: not checked |
+| `data.overview.lastUpdate` | string (date-time) | yes |  |
+| `data.providers` | array | yes |  |
+| `data.providers[]` | object |  |  |
+| `data.providers[].name` | string | yes | Example: `Datadog`. |
+| `data.providers[].type` | string | yes | Example: `datadog`. |
+| `data.providers[].status` | string | yes | Always healthy: not checked. One of: `healthy`. |
+| `data.providers[].url` | string, nullable | yes | The provider's dashboard |
+| `data.quickLinks` | object | yes |  |
+| `data.quickLinks.prometheus` | string | yes | Example: `http://localhost:9090`. |
+| `data.quickLinks.grafana` | string | yes | Example: `http://localhost:3000`. |
+| `data.alerts` | array | yes | Always empty. Maximum items: 0. |
+| `data.alerts[]` | object |  |  |
+| `data.recentEvents` | array | yes | Always empty. Maximum items: 0. |
+| `data.recentEvents[]` | object |  |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithDetails |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What was being attempted |
+| `details` | string | yes | What went wrong |
 
 ---
 
@@ -5185,13 +6316,6 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 ---
 
 ## Shared schemas
-
-### ConfigResponse
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `success` | boolean | no |  |
-| `data` | object | no | Complete application configuration |
 
 ### Error
 
@@ -5507,6 +6631,417 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 | `name` | string | yes | Example: `Crowd Faves`. |
 | `description` | string | yes | Example: `What the mode plays`. |
 | `active` | boolean | yes | True for the station's current mode |
+
+### Config
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | The config file (`config/config.json`) merged with built-in defaults, which supply the five required sections. `PUT /api/config/{path}` and `POST /api/config` can store any path, and it then appears here too. Scheduler settings are separate, under `/api/scheduler`. |
+| `location` | object | yes | Not read by the backend |
+| `location.zipCode` | string | yes | Example: `12345`. |
+| `location.city` | string | yes | Example: `ExampleCity`. |
+| `location.state` | string | yes | Example: `CO`. |
+| `wakeUpTime` | object | yes | Not read by the backend: the wake-up alarm is set under `/api/scheduler/wake-up` |
+| `wakeUpTime.defaultTime` | string | yes | 24-hour HH:MM. Example: `07:45`. |
+| `wakeUpTime.nextWakeUpTime` | string, nullable | yes | Set by `POST /api/config/wake-up-time` |
+| `homeStatus` | object | yes |  |
+| `homeStatus.status` | string | yes | In `GET /api/config` and `GET /api/config/homeStatus`, the computed status: `away` when set to away or today falls in an away period. One of: `home`, `away`. |
+| `homeStatus.awayPeriods` | array | yes |  |
+| `homeStatus.awayPeriods[]` | object |  |  |
+| `homeStatus.awayPeriods[].start` | string (date) | yes | Example: `2026-01-10`. |
+| `homeStatus.awayPeriods[].end` | string (date) | yes | Inclusive. Example: `2026-01-17`. |
+| `shadeScenes` | object | yes | The shade service reads only `enableRepeatCommands` and `repeatCommandCount`; scene times are set under `/api/scheduler` |
+| `shadeScenes.goodMorningTime` | string | yes | Example: `07:45`. |
+| `shadeScenes.goodAfternoonOffset` | integer | yes |  |
+| `shadeScenes.goodEveningOffset` | integer | yes |  |
+| `shadeScenes.goodNightOffset` | integer | yes |  |
+| `shadeScenes.riseAndShineTime` | string | yes | Example: `07:45`. |
+| `shadeScenes.letTheSunInDelay` | integer | yes |  |
+| `shadeScenes.startTheDayDelay` | integer | yes |  |
+| `shadeScenes.enableRepeatCommands` | boolean | yes |  |
+| `shadeScenes.repeatCommandCount` | integer | yes | Example: `2`. |
+| `music` | object | yes |  |
+| `music.defaultStation` | string | yes | A Pandora station id, read by the Pianobar service. Example: `123456789012345678`. |
+| `music.wakeUpWithMusic` | boolean | yes | Not read by the backend |
+| `music.wakeUpVolume` | integer | yes | Not read by the backend |
+| `music.keepConnected` | boolean | yes | As `GET /api/bluetooth/keep-connected` reports it |
+| `weather` | object | no | Read by the weather service, which has its own defaults when this is absent |
+| `weather.city` | string | no | Example: `ExampleCity`. |
+| `weather.latitude` | number | no | Example: `40`. |
+| `weather.longitude` | number | no | Example: `-105`. |
+| `weather.units` | string | no | Example: `imperial`. |
+| `weather.cacheTimeout` | integer | no | Milliseconds. Example: `300000`. |
+| `weather.requestTimeout` | integer | no | Milliseconds. Example: `10000`. |
+| `weather.useOneCallAPI` | boolean | no |  |
+| `weather.updateInterval` | integer | no | Milliseconds. Example: `300000`. |
+| `weather.manualCooldown` | integer | no | Milliseconds. Example: `10000`. |
+| `weather.dailyLimit` | integer | no | OpenWeatherMap calls a day. Example: `999`. |
+| `weather.pollInterval` | integer | no | Not read by the backend |
+| `cameras` | object | no | Read by the camera routes |
+| `cameras.hubUrl` | string | no | Where the live-video WebSocket connects. Example: `http://127.0.0.1:1984`. |
+| `cameras.frigateApiUrl` | string | no | Example: `http://127.0.0.1:5000`. |
+| `cameras.frigateUiUrl` | string | no | Sent to the page by `GET /api/cameras`. Example: `https://frigate.example:8971`. |
+| `cameras.batteryApi` | object | no | Used by `GET /api/cameras/battery/{cam}` |
+| `cameras.batteryApi.url` | string | no | Example: `http://bridge.example:5000`. |
+| `cameras.batteryApi.username` | string | no |  |
+| `cameras.batteryApi.password` | string, nullable | no | Never sent: `[hidden]`, or null when unset. One of: `[hidden]`. |
+| `cameras.list` | array | no |  |
+| `cameras.list[]` | object |  |  |
+| `cameras.list[].id` | string | yes | Example: `camera-1`. |
+| `cameras.list[].name` | string | yes | Example: `Camera 1`. |
+| `cameras.list[].mode` | string | yes | `wake` marks a battery camera, which `GET /api/cameras/battery/{cam}` serves. Example: `live`. |
+| `cameras.list[].frigate` | boolean | yes | True for cameras Frigate handles |
+| `alarm` | object | no |  |
+| `alarm.notifications` | object | no | Read by the alarm notification service, which pushes wake-up settings to the bedside alarm |
+| `alarm.notifications.enabled` | boolean | no |  |
+| `alarm.notifications.deviceUrl` | string | no | The bedside alarm's address. Example: `http://alarm.example:5000`. |
+| `alarm.notifications.timeout` | integer | no | Milliseconds. Example: `5000`. |
+| `alarm.notifications.maxRetries` | integer | no | Example: `3`. |
+
+### WeatherCurrent
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | Current conditions from One Call, in the configured units (`weather.units`; imperial gives °F and mph) |
+| `location` | object | yes |  |
+| `location.name` | string | yes | `weather.city` from the settings. Example: `ExampleCity`. |
+| `location.country` | string | yes | Always `US`. Example: `US`. |
+| `temperature` | object | yes |  |
+| `temperature.current` | integer | yes | Example: `21`. |
+| `temperature.feelsLike` | integer | yes | Example: `14`. |
+| `weather` | object · WeatherCondition | yes |  |
+| `weather.description` | string | yes | Example: `light snow`. |
+| `weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `weather.main` | string | yes | Example: `Snow`. |
+| `humidity` | number | yes | Percent |
+| `pressure` | number | yes | hPa |
+| `wind` | object | yes |  |
+| `wind.speed` | number | yes |  |
+| `wind.direction` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `cloudiness` | number | yes | Percent |
+| `visibility` | number | no | Metres. Absent when OpenWeatherMap gives none |
+| `uvIndex` | number | yes |  |
+| `dewPoint` | number | yes |  |
+| `currentTime` | string | yes | When OpenWeatherMap measured it: local time, with no zone. Example: `2026-12-10T01:00:00.000`. |
+| `lastUpdated` | string | yes | When the data was fetched: local time, with no zone. Example: `2026-12-10T01:04:12.345`. |
+
+### WeatherCondition
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `description` | string | yes | Example: `light snow`. |
+| `icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `main` | string | yes | Example: `Snow`. |
+
+### WeatherHour
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | One hour (One Call) or one 3-hour step (older API) |
+| `timestamp` | string | yes | Local time with no zone (One Call), or local time marked `Z` (older API) |
+| `time` | string | yes | Example: `3 PM`. |
+| `temperature` | integer | yes |  |
+| `feelsLike` | integer | yes |  |
+| `humidity` | number | yes | Percent |
+| `pressure` | number | yes | hPa |
+| `weather` | object · WeatherCondition | yes |  |
+| `weather.description` | string | yes | Example: `light snow`. |
+| `weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `weather.main` | string | yes | Example: `Snow`. |
+| `windSpeed` | number | yes |  |
+| `windDirection` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `windGust` | number | no | One Call only; 0 when OpenWeatherMap gives none |
+| `cloudiness` | number | yes | Percent |
+| `uvIndex` | number | no | One Call only |
+| `dewPoint` | number | no | One Call only |
+| `precipitationProbability` | integer | yes | Percent |
+| `rainfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `snowfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `visibility` | number | no | One Call only. Metres; 10000 when OpenWeatherMap gives none |
+
+### WeatherDay
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `date` | string (date) | yes | Local date |
+| `dayOfWeek` | string | yes | Example: `Thu`. |
+| `min` | integer | yes |  |
+| `max` | integer | yes |  |
+| `avg` | integer | yes | Midway between min and max (One Call), or the mean of the 3-hour steps (older API) |
+| `morning` | integer | no | One Call only |
+| `day` | integer | no | One Call only |
+| `evening` | integer | no | One Call only |
+| `night` | integer | no | One Call only |
+| `weatherMain` | string | yes | A description, despite the name. Example: `light snow`. |
+| `weatherCategory` | string | no | One Call only. Example: `Snow`. |
+| `icon` | string | yes | Example: `13d`. |
+| `precipitationProbability` | integer | yes | Percent |
+| `rainfall` | number | no | One Call only. mm |
+| `snowfall` | number | no | One Call only. mm |
+| `humidity` | number | no | One Call only. Percent |
+| `pressure` | number | no | One Call only. hPa |
+| `windSpeed` | number | no | One Call only |
+| `windDirection` | number | no | One Call only. Degrees |
+| `windGust` | number | no | One Call only |
+| `cloudiness` | number | no | One Call only. Percent |
+| `uvIndex` | number | no | One Call only |
+| `dewPoint` | number | no | One Call only |
+| `moonPhase` | number | no | One Call only. 0 and 1 are new moon, 0.5 full |
+| `sunrise` | string (date-time) | no | One Call only. UTC |
+| `sunset` | string (date-time) | no | One Call only. UTC |
+| `summary` | string | no | One Call only |
+| `hourly` | array | yes | The hours of this day within the next 48 (One Call): empty for later days |
+| `hourly[]` | object · WeatherHour |  | One hour (One Call) or one 3-hour step (older API) |
+| `hourly[].timestamp` | string | yes | Local time with no zone (One Call), or local time marked `Z` (older API) |
+| `hourly[].time` | string | yes | Example: `3 PM`. |
+| `hourly[].temperature` | integer | yes |  |
+| `hourly[].feelsLike` | integer | yes |  |
+| `hourly[].humidity` | number | yes | Percent |
+| `hourly[].pressure` | number | yes | hPa |
+| `hourly[].weather` | object · WeatherCondition | yes |  |
+| `hourly[].weather.description` | string | yes | Example: `light snow`. |
+| `hourly[].weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `hourly[].weather.main` | string | yes | Example: `Snow`. |
+| `hourly[].windSpeed` | number | yes |  |
+| `hourly[].windDirection` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `hourly[].windGust` | number | no | One Call only; 0 when OpenWeatherMap gives none |
+| `hourly[].cloudiness` | number | yes | Percent |
+| `hourly[].uvIndex` | number | no | One Call only |
+| `hourly[].dewPoint` | number | no | One Call only |
+| `hourly[].precipitationProbability` | integer | yes | Percent |
+| `hourly[].rainfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `hourly[].snowfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `hourly[].visibility` | number | no | One Call only. Metres; 10000 when OpenWeatherMap gives none |
+
+### WeatherAlert
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | A weather alert, with a severity worked out from its name |
+| `id` | string | yes |  |
+| `event` | string | yes | Example: `Winter Storm Warning`. |
+| `description` | string | no |  |
+| `start` | string (date-time) | yes |  |
+| `end` | string (date-time) | yes |  |
+| `sender` | string | no |  |
+| `severity` | string | yes | One of: `severe`, `moderate`, `advisory`. |
+| `color` | string | yes | One of: `red`, `yellow`, `blue`. |
+| `urgency` | string | yes | One of: `immediate`, `prepare`, `monitor`. |
+| `tags` | array | yes |  |
+| `tags[]` | string |  |  |
+| `startFormatted` | string | yes | Example: `Thu, Dec 10, 3:00 PM`. |
+| `endFormatted` | string | yes |  |
+| `isActive` | boolean | yes |  |
+| `isMountainRelevant` | boolean | yes | The name mentions snow, wind, winter, avalanche, freeze or cold |
+
+### WeatherForecast
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `location` | string | yes | Example: `ExampleCity, US`. |
+| `days` | array | yes | 8 days (One Call) or 5 to 6 (older API) |
+| `days[]` | object · WeatherDay |  |  |
+| `days[].date` | string (date) | yes | Local date |
+| `days[].dayOfWeek` | string | yes | Example: `Thu`. |
+| `days[].min` | integer | yes |  |
+| `days[].max` | integer | yes |  |
+| `days[].avg` | integer | yes | Midway between min and max (One Call), or the mean of the 3-hour steps (older API) |
+| `days[].morning` | integer | no | One Call only |
+| `days[].day` | integer | no | One Call only |
+| `days[].evening` | integer | no | One Call only |
+| `days[].night` | integer | no | One Call only |
+| `days[].weatherMain` | string | yes | A description, despite the name. Example: `light snow`. |
+| `days[].weatherCategory` | string | no | One Call only. Example: `Snow`. |
+| `days[].icon` | string | yes | Example: `13d`. |
+| `days[].precipitationProbability` | integer | yes | Percent |
+| `days[].rainfall` | number | no | One Call only. mm |
+| `days[].snowfall` | number | no | One Call only. mm |
+| `days[].humidity` | number | no | One Call only. Percent |
+| `days[].pressure` | number | no | One Call only. hPa |
+| `days[].windSpeed` | number | no | One Call only |
+| `days[].windDirection` | number | no | One Call only. Degrees |
+| `days[].windGust` | number | no | One Call only |
+| `days[].cloudiness` | number | no | One Call only. Percent |
+| `days[].uvIndex` | number | no | One Call only |
+| `days[].dewPoint` | number | no | One Call only |
+| `days[].moonPhase` | number | no | One Call only. 0 and 1 are new moon, 0.5 full |
+| `days[].sunrise` | string (date-time) | no | One Call only. UTC |
+| `days[].sunset` | string (date-time) | no | One Call only. UTC |
+| `days[].summary` | string | no | One Call only |
+| `days[].hourly` | array | yes | The hours of this day within the next 48 (One Call): empty for later days |
+| `days[].hourly[]` | object · WeatherHour |  | One hour (One Call) or one 3-hour step (older API) |
+| `days[].hourly[].timestamp` | string | yes | Local time with no zone (One Call), or local time marked `Z` (older API) |
+| `days[].hourly[].time` | string | yes | Example: `3 PM`. |
+| `days[].hourly[].temperature` | integer | yes |  |
+| `days[].hourly[].feelsLike` | integer | yes |  |
+| `days[].hourly[].humidity` | number | yes | Percent |
+| `days[].hourly[].pressure` | number | yes | hPa |
+| `days[].hourly[].weather` | object · WeatherCondition | yes |  |
+| `days[].hourly[].weather.description` | string | yes | Example: `light snow`. |
+| `days[].hourly[].weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `days[].hourly[].weather.main` | string | yes | Example: `Snow`. |
+| `days[].hourly[].windSpeed` | number | yes |  |
+| `days[].hourly[].windDirection` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `days[].hourly[].windGust` | number | no | One Call only; 0 when OpenWeatherMap gives none |
+| `days[].hourly[].cloudiness` | number | yes | Percent |
+| `days[].hourly[].uvIndex` | number | no | One Call only |
+| `days[].hourly[].dewPoint` | number | no | One Call only |
+| `days[].hourly[].precipitationProbability` | integer | yes | Percent |
+| `days[].hourly[].rainfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `days[].hourly[].snowfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `days[].hourly[].visibility` | number | no | One Call only. Metres; 10000 when OpenWeatherMap gives none |
+| `allHourly` | array | no | One Call only. The next 48 hours |
+| `allHourly[]` | object · WeatherHour |  | One hour (One Call) or one 3-hour step (older API) |
+| `allHourly[].timestamp` | string | yes | Local time with no zone (One Call), or local time marked `Z` (older API) |
+| `allHourly[].time` | string | yes | Example: `3 PM`. |
+| `allHourly[].temperature` | integer | yes |  |
+| `allHourly[].feelsLike` | integer | yes |  |
+| `allHourly[].humidity` | number | yes | Percent |
+| `allHourly[].pressure` | number | yes | hPa |
+| `allHourly[].weather` | object · WeatherCondition | yes |  |
+| `allHourly[].weather.description` | string | yes | Example: `light snow`. |
+| `allHourly[].weather.icon` | string | yes | OpenWeatherMap icon code. Example: `13n`. |
+| `allHourly[].weather.main` | string | yes | Example: `Snow`. |
+| `allHourly[].windSpeed` | number | yes |  |
+| `allHourly[].windDirection` | number | yes | Degrees; 0 when OpenWeatherMap gives none |
+| `allHourly[].windGust` | number | no | One Call only; 0 when OpenWeatherMap gives none |
+| `allHourly[].cloudiness` | number | yes | Percent |
+| `allHourly[].uvIndex` | number | no | One Call only |
+| `allHourly[].dewPoint` | number | no | One Call only |
+| `allHourly[].precipitationProbability` | integer | yes | Percent |
+| `allHourly[].rainfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `allHourly[].snowfall` | number | yes | mm in the hour (One Call) or 3 hours (older API) |
+| `allHourly[].visibility` | number | no | One Call only. Metres; 10000 when OpenWeatherMap gives none |
+| `hourly` | array | no | One Call only. The next 48 hours, flat |
+| `hourly[]` | object |  |  |
+| `hourly[].datetime` | string (date-time) | yes | Local time, though marked `Z` |
+| `hourly[].temperature` | integer | yes |  |
+| `hourly[].feelsLike` | integer | yes |  |
+| `hourly[].humidity` | number | yes |  |
+| `hourly[].pressure` | number | yes |  |
+| `hourly[].description` | string | yes |  |
+| `hourly[].icon` | string | yes |  |
+| `hourly[].main` | string | yes |  |
+| `hourly[].windSpeed` | number | yes |  |
+| `hourly[].windDirection` | number | yes |  |
+| `hourly[].cloudiness` | number | yes |  |
+| `hourly[].uvIndex` | number | yes |  |
+| `hourly[].precipitationProbability` | integer | yes |  |
+| `hourly[].rainfall` | number | yes |  |
+| `hourly[].snowfall` | number | yes |  |
+| `forecasts` | array | yes | One a day (One Call) or one every 3 hours (older API) |
+| `forecasts[]` | object |  |  |
+| `forecasts[].datetime` | string (date-time) | yes | Local time, though marked `Z` |
+| `forecasts[].temperature` | integer | yes |  |
+| `forecasts[].tempMin` | integer | no | One Call only |
+| `forecasts[].tempMax` | integer | no | One Call only |
+| `forecasts[].feelsLike` | integer | no | Older API only |
+| `forecasts[].humidity` | number | no | Older API only |
+| `forecasts[].pressure` | number | no | Older API only |
+| `forecasts[].description` | string | yes |  |
+| `forecasts[].icon` | string | yes |  |
+| `forecasts[].main` | string | yes |  |
+| `forecasts[].windSpeed` | number | no | Older API only |
+| `forecasts[].windDirection` | number | no | Older API only |
+| `forecasts[].cloudiness` | number | yes |  |
+| `forecasts[].precipitationProbability` | integer | yes |  |
+| `forecasts[].rainfall` | number | yes |  |
+| `forecasts[].snowfall` | number | no | Older API only |
+| `alerts` | array | no | One Call only |
+| `alerts[]` | object · WeatherAlert |  | A weather alert, with a severity worked out from its name |
+| `alerts[].id` | string | yes |  |
+| `alerts[].event` | string | yes | Example: `Winter Storm Warning`. |
+| `alerts[].description` | string | no |  |
+| `alerts[].start` | string (date-time) | yes |  |
+| `alerts[].end` | string (date-time) | yes |  |
+| `alerts[].sender` | string | no |  |
+| `alerts[].severity` | string | yes | One of: `severe`, `moderate`, `advisory`. |
+| `alerts[].color` | string | yes | One of: `red`, `yellow`, `blue`. |
+| `alerts[].urgency` | string | yes | One of: `immediate`, `prepare`, `monitor`. |
+| `alerts[].tags` | array | yes |  |
+| `alerts[].tags[]` | string |  |  |
+| `alerts[].startFormatted` | string | yes | Example: `Thu, Dec 10, 3:00 PM`. |
+| `alerts[].endFormatted` | string | yes |  |
+| `alerts[].isActive` | boolean | yes |  |
+| `alerts[].isMountainRelevant` | boolean | yes | The name mentions snow, wind, winter, avalanche, freeze or cold |
+| `lastUpdated` | string (date-time) | yes | When the data was formatted (UTC) |
+
+### WeatherRefreshStatus
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | Whether the page may offer a manual refresh: after the cooldown (`weather.manualCooldown`), and while fewer than 900 calls have been made today |
+| `allowed` | boolean | yes |  |
+| `reason` | string | yes | One of: `allowed`, `cooldown`, `daily_limit`. |
+| `cooldownRemaining` | integer | yes | Seconds |
+| `dailyUsage` | integer | yes |  |
+| `dailyLimit` | integer | yes |  |
+| `usagePercent` | number | yes |  |
+
+### GoveeSensor
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | One Govee sensor's latest reading |
+| `label` | string | no | Display name. Example: `Bedroom`. |
+| `temp_f` | number, nullable | yes |  |
+| `humidity` | number, nullable | yes | Percent |
+| `battery` | number, nullable | yes | Percent |
+| `rssi` | number, nullable | yes | Signal strength, dBm |
+| `lastSeen` | string, nullable | yes | Local time, with no zone. Example: `2026-12-10T01:00:00`. |
+| `stale` | boolean | yes | No reading for 5 minutes, or never |
+
+### Enabled
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | yes |  |
+
+### ProviderSettings
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `enabled` | boolean | yes | Its required environment variables are set |
+| `configured` | boolean | yes | All its environment variables are set |
+
+### MetricsProviders
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | The metrics providers in use, keyed by name: any of `datadog`, `splunk`, `newrelic`, `elasticsearch`, `honeycomb`, and always `console` |
+| `*` | object |  |  |
+| `*.enabled` | boolean | yes |  |
+| `*.type` | string | yes | Example: `datadog`. |
+
+### ShadeCommanderHealthDetails
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | From ShadeCommander's `/health`; all null when it's down |
+| `fastapi_responding` | boolean | yes |  |
+| `arduino_connected` | boolean, nullable | yes |  |
+| `database_accessible` | boolean, nullable | yes |  |
+| `last_command_time` | string, nullable | yes |  |
+| `uptime_seconds` | number, nullable | yes |  |
+| `overall_status` | string | yes | ShadeCommander's own status, or `unreachable`. Example: `healthy`. |
+
+### ShadeCommanderCheck
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | One check by the background ShadeCommander monitor |
+| `timestamp` | string (date-time) | yes |  |
+| `status` | string | yes | One of: `healthy`, `degraded`, `down`. |
+| `responseTime` | integer | yes | Milliseconds |
+| `error` | string | no | Only when down |
+| `errorType` | string | no | Only when down |
+| `details` | object · ShadeCommanderHealthDetails | yes | From ShadeCommander's `/health`; all null when it's down |
+| `details.fastapi_responding` | boolean | yes |  |
+| `details.arduino_connected` | boolean, nullable | yes |  |
+| `details.database_accessible` | boolean, nullable | yes |  |
+| `details.last_command_time` | string, nullable | yes |  |
+| `details.uptime_seconds` | number, nullable | yes |  |
+| `details.overall_status` | string | yes | ShadeCommander's own status, or `unreachable`. Example: `healthy`. |
 
 ### ServiceStatus
 

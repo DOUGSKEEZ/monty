@@ -21,7 +21,7 @@ function route(snippet, { method, path: p } = {}) {
     key: `${method || call.method} ${p || call.path}`, method: method || call.method, path: p || call.path,
     file: 'fixture.js', line: 1, source, localFns,
     handler: /Function/.test(last.type) ? last : localFns.get(last.name) || null,
-    middleware: args.slice(0, -1).map(a => source.slice(a.start, a.end)), handlerText: 'fixture',
+    middleware: args.slice(0, -1).map(a => source.slice(a.start, a.end)), handlerText: source.slice(last.start, last.end),
   };
 }
 const facts = snippet => {
@@ -215,6 +215,15 @@ test('body fields are compared both ways', () => {
   const r = h.compareRoute(s, route(`router.post('/x', (req, res) => { const { a, b } = req.body; res.json({}); });`));
   assert.match(r.issues.join('\n'), /reads body field `b`, not documented/);
   assert.match(r.issues.join('\n'), /documents body field `old`, which the code never reads/);
+});
+
+test('a handler that is not a function here still has a fingerprint that follows it', () => {
+  const a = route(`router.get('/x', metrics.getHandler());`);
+  const b = route(`router.get('/x', metrics.getOtherHandler());`);
+  assert.equal(a.handler, null);
+  const empty = require('crypto').createHash('sha256').digest('hex').slice(0, 12);
+  assert.notEqual(h.fingerprint(a, null), empty, 'not the hash of nothing');
+  assert.notEqual(h.fingerprint(a, null), h.fingerprint(b, null));
 });
 
 test('the fingerprint changes when the handler changes', () => {

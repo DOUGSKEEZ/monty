@@ -25,7 +25,7 @@
     },
     {
       "name": "Configuration",
-      "description": "Application configuration management"
+      "description": "Settings kept in `config/config.json`. Scheduler settings are separate, under `/api/scheduler`."
     },
     {
       "name": "Weather",
@@ -53,11 +53,11 @@
     },
     {
       "name": "State",
-      "description": "Application state persistence"
+      "description": "A small key-value store in `data/cache/app_state.json`. Nothing calls it today."
     },
     {
       "name": "Monitoring",
-      "description": "System monitoring and metrics"
+      "description": "Which metrics providers and alert platforms are set up, and ShadeCommander's health. Nothing in the frontend calls these routes."
     },
     {
       "name": "System",
@@ -167,20 +167,18 @@
     "/ping": {
       "get": {
         "tags": ["Health"],
-        "summary": "Simple ping endpoint",
-        "description": "Quick ping to verify server is responding",
+        "summary": "Ping",
+        "description": "Answers at once, whatever state the services are in.",
         "responses": {
           "200": {
-            "description": "Pong response",
+            "description": "Pong",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["message"],
                   "properties": {
-                    "message": {
-                      "type": "string",
-                      "example": "pong"
-                    }
+                    "message": { "type": "string", "enum": ["pong"] }
                   }
                 }
               }
@@ -192,18 +190,16 @@
     "/metrics": {
       "get": {
         "tags": ["Monitoring"],
-        "summary": "Prometheus metrics endpoint",
-        "description": "Get Prometheus-formatted metrics for monitoring",
+        "summary": "Prometheus metrics",
+        "description": "Every metric in Prometheus's text format, for Prometheus to scrape.",
         "responses": {
           "200": {
-            "description": "Prometheus metrics",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
+            "description": "Metrics",
+            "content": { "text/plain": { "schema": { "type": "string" } } }
+          },
+          "500": {
+            "description": "The metrics couldn't be gathered: the body is `Error generating metrics`",
+            "content": { "text/plain": { "schema": { "type": "string" } } }
           }
         }
       }
@@ -211,54 +207,65 @@
     "/api/config": {
       "get": {
         "tags": ["Configuration"],
-        "summary": "Get all configuration",
-        "description": "Retrieve complete application configuration including computed home status",
+        "summary": "Get all settings",
+        "description": "The whole config file, with `homeStatus.status` replaced by the computed status. Passwords are sent as `[hidden]`.",
         "responses": {
           "200": {
-            "description": "Configuration retrieved successfully",
+            "description": "Settings",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ConfigResponse"
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": { "$ref": "#/components/schemas/Config" }
+                  }
                 }
               }
             }
           },
           "500": {
-            "description": "Failed to get configuration"
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       },
       "post": {
         "tags": ["Configuration"],
-        "summary": "Update multiple configuration values",
-        "description": "Bulk update multiple configuration settings",
+        "summary": "Change several settings",
+        "description": "Sets each path in `updates` as `PUT /api/config/{path}` would, then saves the file.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["updates"],
                 "properties": {
                   "updates": {
                     "type": "object",
-                    "description": "Configuration updates as key-value pairs"
+                    "description": "Dotted paths and their new values",
+                    "additionalProperties": true,
+                    "example": { "music.keepConnected": true, "shadeScenes.repeatCommandCount": 2 }
                   }
-                },
-                "required": ["updates"]
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Configuration updated successfully"
+            "description": "Saved",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
           },
           "400": {
-            "description": "Invalid request"
+            "description": "`updates` is missing or not an object",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           },
           "500": {
-            "description": "Update failed"
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -266,43 +273,56 @@
     "/api/config/{path}": {
       "get": {
         "tags": ["Configuration"],
-        "summary": "Get specific configuration",
-        "description": "Retrieve configuration value by path (e.g., 'homeStatus')",
+        "summary": "Get one setting",
+        "description": "`homeStatus` comes with the computed status, as in `GET /api/config`. Passwords are sent as `[hidden]`.",
         "parameters": [
           {
             "name": "path",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": "Configuration path"
+            "description": "A dotted path into the settings",
+            "schema": { "type": "string" },
+            "example": "homeStatus.awayPeriods"
           }
         ],
         "responses": {
           "200": {
-            "description": "Configuration value retrieved"
+            "description": "The value",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": { "description": "The value at the path: any JSON value" }
+                  }
+                }
+              }
+            }
           },
           "404": {
-            "description": "Configuration path not found"
+            "description": "The path doesn't exist, or its value is null",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           },
           "500": {
-            "description": "Failed to get configuration"
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       },
       "put": {
         "tags": ["Configuration"],
-        "summary": "Update specific configuration",
-        "description": "Update a single configuration value by path",
+        "summary": "Change one setting",
+        "description": "Sets the value at a dotted path, creating any missing objects along it. `wakeUpTime.nextWakeUpTime` and `homeStatus.status` are saved at once; other changes are saved within a minute.",
         "parameters": [
           {
             "name": "path",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "description": "A dotted path into the settings",
+            "schema": { "type": "string" },
+            "example": "music.keepConnected"
           }
         ],
         "requestBody": {
@@ -311,25 +331,38 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["value"],
                 "properties": {
-                  "value": {
-                    "description": "New configuration value"
-                  }
-                },
-                "required": ["value"]
+                  "value": { "description": "Any JSON value", "example": true }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Configuration updated"
+            "description": "Set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Updated configuration path 'music.keepConnected'" },
+                    "data": { "description": "The value, as sent" }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid request"
+            "description": "`value` is missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           },
           "500": {
-            "description": "Update failed"
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -337,33 +370,34 @@
     "/api/config/wake-up-time": {
       "post": {
         "tags": ["Configuration"],
-        "summary": "Set wake-up time",
-        "description": "Set wake-up alarm time for tomorrow",
+        "summary": "Set tomorrow's wake-up time (unused)",
+        "description": "Stores `wakeUpTime.nextWakeUpTime`, which nothing in the backend reads. The wake-up alarm is set with `PUT /api/scheduler/wake-up`.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["time"],
                 "properties": {
-                  "time": {
-                    "type": "string",
-                    "pattern": "^\\d{2}:\\d{2}$",
-                    "example": "07:00",
-                    "description": "Wake-up time in 24-hour format (HH:MM)"
-                  }
-                },
-                "required": ["time"]
+                  "time": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "description": "24-hour HH:MM", "example": "07:00" }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Wake-up time set successfully"
+            "description": "Stored",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
           },
           "400": {
-            "description": "Invalid time format"
+            "description": "`time` is missing or not HH:MM",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -371,31 +405,34 @@
     "/api/config/home-status": {
       "post": {
         "tags": ["Configuration"],
-        "summary": "Set home/away status",
-        "description": "Set whether user is home or away",
+        "summary": "Set home or away",
+        "description": "Sets the manual status and saves it. The computed status, which the scheduler uses, is `away` when this is `away` or today falls in an away period.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["status"],
                 "properties": {
-                  "status": {
-                    "type": "string",
-                    "enum": ["home", "away"]
-                  }
-                },
-                "required": ["status"]
+                  "status": { "type": "string", "enum": ["home", "away"] }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Home status updated"
+            "description": "Set",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
           },
           "400": {
-            "description": "Invalid status value"
+            "description": "`status` isn't `home` or `away`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -403,37 +440,35 @@
     "/api/config/away-periods": {
       "post": {
         "tags": ["Configuration"],
-        "summary": "Add away period",
-        "description": "Add a scheduled away period",
+        "summary": "Add an away period",
+        "description": "Adds a period to `homeStatus.awayPeriods` and saves it. Both days count as away.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["startDate", "endDate"],
                 "properties": {
-                  "startDate": {
-                    "type": "string",
-                    "format": "date",
-                    "example": "2025-12-15"
-                  },
-                  "endDate": {
-                    "type": "string",
-                    "format": "date",
-                    "example": "2025-12-20"
-                  }
-                },
-                "required": ["startDate", "endDate"]
+                  "startDate": { "type": "string", "format": "date", "example": "2026-01-10" },
+                  "endDate": { "type": "string", "format": "date", "description": "The same day as `startDate` or later", "example": "2026-01-17" }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Away period added"
+            "description": "Added",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
           },
           "400": {
-            "description": "Invalid dates"
+            "description": "A date is missing or not YYYY-MM-DD, or the start is after the end",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -441,24 +476,29 @@
     "/api/config/away-periods/{index}": {
       "delete": {
         "tags": ["Configuration"],
-        "summary": "Remove away period",
-        "description": "Remove an away period by index",
+        "summary": "Remove an away period",
+        "description": "Removes one period from `homeStatus.awayPeriods` and saves.",
         "parameters": [
           {
             "name": "index",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "integer"
-            }
+            "description": "Its position in `homeStatus.awayPeriods`, counting from 0",
+            "schema": { "type": "integer" }
           }
         ],
         "responses": {
           "200": {
-            "description": "Away period removed"
+            "description": "Removed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
           },
           "400": {
-            "description": "Invalid index"
+            "description": "`index` isn't a number, or is out of range",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -467,24 +507,34 @@
       "get": {
         "tags": ["Weather"],
         "summary": "Get current weather",
-        "description": "Retrieve current weather data from OpenWeatherMap",
+        "description": "From OpenWeatherMap's One Call API, cached for `weather.cacheTimeout` (5 minutes by default). If One Call fails, the last data is returned; with nothing cached the answer is 500, because the fallback to OpenWeatherMap's older API fails before it makes its request.",
         "parameters": [
           {
             "name": "refresh",
             "in": "query",
-            "description": "Force refresh from API (subject to quota limits)",
-            "schema": {
-              "type": "string",
-              "enum": ["true", "false"]
-            }
+            "description": "`true` skips the cache and fetches now. The cooldown and daily limit aren't checked here: `GET /api/weather/can-refresh` reports them",
+            "schema": { "type": "string" }
           }
         ],
         "responses": {
           "200": {
-            "description": "Current weather data"
+            "description": "Current weather",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": { "$ref": "#/components/schemas/WeatherCurrent" }
+                  }
+                }
+              }
+            }
           },
           "500": {
-            "description": "Failed to get weather"
+            "description": "OpenWeatherMap failed with nothing cached, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -492,24 +542,35 @@
     "/api/weather/forecast": {
       "get": {
         "tags": ["Weather"],
-        "summary": "Get weather forecast",
-        "description": "Retrieve weather forecast data",
+        "summary": "Get the forecast",
+        "description": "From the same cached One Call data as `GET /api/weather/current`. If One Call fails with nothing cached, falls back to OpenWeatherMap's older 5-day API, whose answer is smaller: fields marked \"One Call only\" are absent, and those marked \"Older API only\" appear.",
         "parameters": [
           {
             "name": "refresh",
             "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": ["true", "false"]
-            }
+            "description": "`true` skips the cache and fetches now. The cooldown and daily limit aren't checked here",
+            "schema": { "type": "string" }
           }
         ],
         "responses": {
           "200": {
-            "description": "Weather forecast data"
+            "description": "Forecast",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": { "$ref": "#/components/schemas/WeatherForecast" }
+                  }
+                }
+              }
+            }
           },
           "500": {
-            "description": "Failed to get forecast"
+            "description": "Both OpenWeatherMap APIs failed with nothing cached, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -517,28 +578,60 @@
     "/api/weather/sun-times": {
       "get": {
         "tags": ["Weather"],
-        "summary": "Get sunrise/sunset times",
-        "description": "Get sun-related times including civil twilight",
+        "summary": "Get sunrise, sunset and twilight times",
+        "description": "From sunrise-sunset.org for the house's coordinates, cached for 24 hours in `data/cache/sun_times_cache.json`.",
         "parameters": [
           {
             "name": "date",
             "in": "query",
-            "description": "Date in YYYY-MM-DD format",
-            "schema": {
-              "type": "string",
-              "format": "date"
-            }
+            "description": "Without it, today. A YYYY-MM-DD date is read as midnight UTC, so west of UTC (as at the house) this returns the day before",
+            "schema": { "type": "string" },
+            "example": "2026-06-21"
           }
         ],
         "responses": {
           "200": {
-            "description": "Sun times data"
+            "description": "Sun times",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["date", "sunrise", "sunset", "sunriseTime", "sunsetTime", "civilTwilightBegin", "civilTwilightEnd", "nauticalTwilightBegin", "nauticalTwilightEnd", "astronomicalTwilightBegin", "astronomicalTwilightEnd", "solarNoon", "dayLength"],
+                      "properties": {
+                        "date": { "type": "string", "format": "date", "description": "The day looked up" },
+                        "sunrise": { "type": "integer", "description": "Milliseconds since the epoch" },
+                        "sunset": { "type": "integer", "description": "Milliseconds since the epoch" },
+                        "sunriseTime": { "type": "string", "description": "Local time", "example": "7:12 AM" },
+                        "sunsetTime": { "type": "string", "description": "Local time", "example": "4:38 PM" },
+                        "civilTwilightBegin": { "type": "string", "format": "date-time" },
+                        "civilTwilightEnd": { "type": "string", "format": "date-time" },
+                        "nauticalTwilightBegin": { "type": "string", "format": "date-time" },
+                        "nauticalTwilightEnd": { "type": "string", "format": "date-time" },
+                        "astronomicalTwilightBegin": { "type": "string", "format": "date-time" },
+                        "astronomicalTwilightEnd": { "type": "string", "format": "date-time" },
+                        "solarNoon": { "type": "string", "format": "date-time" },
+                        "dayLength": { "type": "integer", "description": "Seconds" },
+                        "cached_at": { "type": "integer", "description": "Only when served from the cache file (ms)" },
+                        "expires_at": { "type": "integer", "description": "Only when served from the cache file (ms)" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid date format"
+            "description": "`date` can't be read as a date",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           },
           "500": {
-            "description": "Failed to get sun times"
+            "description": "sunrise-sunset.org failed, with nothing cached for the day",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -546,11 +639,48 @@
     "/api/weather/temperatures": {
       "get": {
         "tags": ["Weather"],
-        "summary": "Get all temperatures",
-        "description": "Get outdoor temperature and indoor sensor data (Govee integration pending)",
+        "summary": "Get temperatures from every source",
+        "description": "The Govee sensors' latest readings (from `data/govee_readings.json`, written by the Govee reader) and the weather service's outdoor temperature. Each sensor's room name becomes a field of `data` holding its °F reading.",
         "responses": {
           "200": {
-            "description": "Temperature data from all sources"
+            "description": "Temperatures",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["outdoor", "humidity", "sensors", "updated"],
+                      "properties": {
+                        "outdoor": { "type": "number", "nullable": true, "description": "°F. A sensor named `outdoor` replaces the weather service's reading" },
+                        "humidity": {
+                          "type": "object",
+                          "description": "Percent, keyed by room",
+                          "additionalProperties": { "type": "number", "nullable": true },
+                          "example": { "bedroom": 38.5 }
+                        },
+                        "sensors": {
+                          "type": "object",
+                          "description": "Keyed by room",
+                          "additionalProperties": { "$ref": "#/components/schemas/GoveeSensor" }
+                        },
+                        "updated": { "type": "string", "nullable": true, "description": "When the Govee reader last wrote its file: local time, with no zone" }
+                      },
+                      "additionalProperties": { "type": "number", "nullable": true, "description": "°F, one field per room" },
+                      "example": { "outdoor": 21.5, "bedroom": 66.2, "humidity": { "bedroom": 38.5 }, "sensors": {}, "updated": "2026-12-10T01:00:00" }
+                    },
+                    "note": { "type": "string", "description": "Only when the Govee readings file can't be read" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The weather service failed with nothing cached, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -558,11 +688,42 @@
     "/api/weather/usage": {
       "get": {
         "tags": ["Weather"],
-        "summary": "Get API usage statistics",
-        "description": "Get OpenWeatherMap API usage stats for quota monitoring",
+        "summary": "Get OpenWeatherMap usage",
+        "description": "Today's OpenWeatherMap calls against the daily limit. The count resets each day.",
         "responses": {
           "200": {
-            "description": "API usage statistics"
+            "description": "Usage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["dailyCount", "dailyLimit", "remaining", "usagePercent", "status", "statusColor", "estimatedMonthlyCost", "lastUpdated", "manualRefreshStatus", "cacheAge"],
+                      "properties": {
+                        "dailyCount": { "type": "integer", "example": 120 },
+                        "dailyLimit": { "type": "integer", "example": 999 },
+                        "remaining": { "type": "integer", "example": 879 },
+                        "usagePercent": { "type": "number", "description": "To one decimal place", "example": 12 },
+                        "status": { "type": "string", "enum": ["Well within limits", "Monitor usage", "Approaching limit"], "description": "From 70% and 90% used" },
+                        "statusColor": { "type": "string", "enum": ["green", "yellow", "red"] },
+                        "estimatedMonthlyCost": { "type": "number", "description": "Today's calls × $0.001: it resets each day, despite the name", "example": 0.12 },
+                        "lastUpdated": { "type": "integer", "nullable": true, "description": "Minutes since the last OpenWeatherMap fetch, or null before the first" },
+                        "manualRefreshStatus": { "$ref": "#/components/schemas/WeatherRefreshStatus" },
+                        "cacheAge": { "type": "integer", "nullable": true, "description": "Seconds since the last fetch, or null before the first" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -570,11 +731,26 @@
     "/api/weather/can-refresh": {
       "get": {
         "tags": ["Weather"],
-        "summary": "Check if manual refresh allowed",
-        "description": "Check if manual weather refresh is allowed based on quota limits",
+        "summary": "Check whether a manual refresh is allowed",
         "responses": {
           "200": {
-            "description": "Refresh status"
+            "description": "Refresh status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": { "$ref": "#/components/schemas/WeatherRefreshStatus" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -582,62 +758,49 @@
     "/api/weather/map-tile/{layer}/{z}/{x}/{y}": {
       "get": {
         "tags": ["Weather"],
-        "summary": "Proxy weather map tiles",
-        "description": "Secure proxy for OpenWeatherMap tile layers (hides API key)",
+        "summary": "Get a weather map tile",
+        "description": "Fetches the tile from OpenWeatherMap with the server's API key, so the page never sees the key, and streams it back with a 10-minute cache header. OpenWeatherMap's status isn't checked: whatever it sends comes back as 200 `image/png`, so a failed tile can arrive as a 200 with an error body.",
         "parameters": [
           {
             "name": "layer",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "string",
-              "enum": ["precipitation_new", "clouds_new", "pressure_new", "temp_new", "wind_new"]
-            }
+            "schema": { "type": "string", "enum": ["precipitation_new", "clouds_new", "pressure_new", "temp_new", "wind_new"] }
           },
           {
             "name": "z",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 18
-            },
-            "description": "Zoom level"
+            "description": "Zoom level",
+            "schema": { "type": "integer", "minimum": 0, "maximum": 18 }
           },
           {
             "name": "x",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "integer"
-            },
-            "description": "Tile X coordinate"
+            "description": "Tile column, passed on unchecked",
+            "schema": { "type": "integer" }
           },
           {
             "name": "y",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "integer"
-            },
-            "description": "Tile Y coordinate"
+            "description": "Tile row, passed on unchecked",
+            "schema": { "type": "integer" }
           }
         ],
         "responses": {
           "200": {
-            "description": "Map tile image",
-            "content": {
-              "image/png": {
-                "schema": {
-                  "type": "string",
-                  "format": "binary"
-                }
-              }
-            }
+            "description": "The tile, or whatever OpenWeatherMap sent",
+            "content": { "image/png": { "schema": { "type": "string", "format": "binary" } } }
           },
           "400": {
-            "description": "Invalid parameters"
+            "description": "`layer` isn't one of the five, or `z` isn't 0 to 18",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "No API key is configured, or the tile request failed or took over 10 seconds",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -3304,38 +3467,67 @@
     "/api/state": {
       "get": {
         "tags": ["State"],
-        "summary": "Get application state",
-        "description": "Get current application state",
+        "summary": "Get the stored state",
+        "description": "Every key stored in `data/cache/app_state.json`. Nothing calls the State routes today.",
         "responses": {
           "200": {
-            "description": "Application state"
+            "description": "The stored keys",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["lastUpdated"],
+                  "properties": {
+                    "lastUpdated": { "type": "integer", "description": "The last write (ms since the epoch)" }
+                  },
+                  "additionalProperties": true
+                }
+              }
+            }
           },
           "500": {
-            "description": "Failed to read state"
+            "description": "The state file couldn't be read",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         }
       },
       "put": {
         "tags": ["State"],
-        "summary": "Bulk update state",
-        "description": "Update multiple state keys at once",
+        "summary": "Store several keys",
+        "description": "Stores each key in the body; `lastUpdated` is ignored.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "State updates as key-value pairs"
+                "description": "Keys and their values",
+                "additionalProperties": true,
+                "example": { "someKey": "some value" }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "State updated"
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "updates", "lastUpdated"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "updates": { "type": "object", "description": "The body, as sent", "additionalProperties": true },
+                    "lastUpdated": { "type": "integer", "description": "ms since the epoch" }
+                  }
+                }
+              }
+            }
           },
           "500": {
-            "description": "Update failed"
+            "description": "The request had no JSON body, or the state file couldn't be read or written",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         }
       }
@@ -3343,16 +3535,15 @@
     "/api/state/{key}": {
       "put": {
         "tags": ["State"],
-        "summary": "Update specific state key",
-        "description": "Update a single state value",
+        "summary": "Store one key",
+        "description": "Stores `value` under `key`. Without `value`, the key is removed.",
         "parameters": [
           {
             "name": "key",
             "in": "path",
             "required": true,
-            "schema": {
-              "type": "string"
-            }
+            "schema": { "type": "string" },
+            "example": "someKey"
           }
         ],
         "requestBody": {
@@ -3362,21 +3553,33 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "value": {
-                    "description": "New state value"
-                  }
-                },
-                "required": ["value"]
+                  "value": { "description": "Any JSON value", "example": "some value" }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "State key updated"
+            "description": "Stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "key", "lastUpdated"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "key": { "type": "string", "example": "someKey" },
+                    "value": { "description": "As sent; absent when the key was removed" },
+                    "lastUpdated": { "type": "integer", "description": "ms since the epoch" }
+                  }
+                }
+              }
+            }
           },
           "500": {
-            "description": "Update failed"
+            "description": "The request had no JSON body, or the state file couldn't be read or written",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           }
         }
       }
@@ -3384,11 +3587,70 @@
     "/api/monitoring/status": {
       "get": {
         "tags": ["Monitoring"],
-        "summary": "Get monitoring provider status",
-        "description": "Get status of all monitoring providers (Prometheus, New Relic, Splunk, etc.)",
+        "summary": "Check the monitoring providers",
+        "description": "Sends a `monitoring_health_check` gauge through the metrics providers in use, once per provider. A failed send is only logged, so every provider in use is reported healthy.",
         "responses": {
           "200": {
-            "description": "Monitoring status"
+            "description": "Provider status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["prometheus", "multiVendor", "summary"],
+                      "properties": {
+                        "prometheus": {
+                          "type": "object",
+                          "required": ["enabled", "status"],
+                          "properties": {
+                            "enabled": { "type": "boolean" },
+                            "status": { "type": "string", "enum": ["healthy", "error"] }
+                          }
+                        },
+                        "multiVendor": {
+                          "type": "object",
+                          "required": ["providers", "healthChecks", "totalEnabled"],
+                          "properties": {
+                            "providers": { "$ref": "#/components/schemas/MetricsProviders" },
+                            "healthChecks": {
+                              "type": "object",
+                              "description": "Keyed by provider",
+                              "additionalProperties": {
+                                "type": "object",
+                                "required": ["status", "lastCheck"],
+                                "properties": {
+                                  "status": { "type": "string", "enum": ["healthy", "disabled", "error"], "description": "`healthy` for every provider in use: a failed send is only logged" },
+                                  "error": { "type": "string", "description": "Only when `status` is `error`" },
+                                  "lastCheck": { "type": "string", "format": "date-time" }
+                                }
+                              }
+                            },
+                            "totalEnabled": { "type": "integer" }
+                          }
+                        },
+                        "summary": {
+                          "type": "object",
+                          "required": ["totalProviders", "enabledProviders", "healthyProviders"],
+                          "properties": {
+                            "totalProviders": { "type": "integer", "description": "Counting Prometheus" },
+                            "enabledProviders": { "type": "integer", "description": "Counting Prometheus" },
+                            "healthyProviders": { "type": "integer", "description": "Counting Prometheus" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithDetails" } } }
           }
         }
       }
@@ -3396,11 +3658,40 @@
     "/api/monitoring/shadecommander-health": {
       "get": {
         "tags": ["Monitoring"],
-        "summary": "ShadeCommander health check",
-        "description": "Deep health check of ShadeCommander microservice",
+        "summary": "Check ShadeCommander now",
+        "description": "Calls ShadeCommander's `/health` (5-second timeout) and sends the result to the metrics providers in use, plus an event when it's degraded or down. Answers 200 either way: `success` is false when ShadeCommander is down. The background monitor runs the same check every 30 seconds (`GET /api/monitoring/shadecommander-stats`).",
         "responses": {
           "200": {
-            "description": "Health check result"
+            "description": "The check's result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "description": "False when ShadeCommander is down" },
+                    "data": {
+                      "type": "object",
+                      "required": ["status", "responseTime", "details", "lastCheck", "endpoint"],
+                      "properties": {
+                        "status": { "type": "string", "enum": ["healthy", "degraded", "down"], "description": "`healthy` needs the Arduino connected and the database reachable" },
+                        "responseTime": { "type": "integer", "description": "Milliseconds" },
+                        "httpStatus": { "type": "integer", "description": "Only when ShadeCommander answered" },
+                        "error": { "type": "string", "description": "Only when down" },
+                        "errorType": { "type": "string", "description": "Only when down: `TIMEOUT`, a network error code, or `CONNECTION_ERROR`", "example": "ECONNREFUSED" },
+                        "details": { "$ref": "#/components/schemas/ShadeCommanderHealthDetails" },
+                        "lastCheck": { "type": "string", "format": "date-time" },
+                        "endpoint": { "type": "string", "description": "ShadeCommander's health URL" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -3408,11 +3699,51 @@
     "/api/monitoring/shadecommander-stats": {
       "get": {
         "tags": ["Monitoring"],
-        "summary": "ShadeCommander statistics",
-        "description": "Get ShadeCommander monitoring statistics and history",
+        "summary": "Get the ShadeCommander monitor's history",
+        "description": "The background monitor's last check and counts over its last 20 checks. Before its first check, only `message`.",
         "responses": {
           "200": {
-            "description": "Statistics"
+            "description": "Stats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "message": { "type": "string", "description": "Only before the first check", "example": "No health checks performed yet" },
+                        "isRunning": { "type": "boolean" },
+                        "checkInterval": { "type": "integer", "description": "Milliseconds", "example": 30000 },
+                        "consecutiveFailures": { "type": "integer" },
+                        "lastHealthyTime": { "type": "string", "format": "date-time", "nullable": true },
+                        "totalChecks": { "type": "integer", "description": "Kept, up to 100" },
+                        "recentStats": {
+                          "type": "object",
+                          "description": "Over the last 20 checks",
+                          "required": ["totalChecks", "healthy", "degraded", "down", "healthyPercentage", "avgResponseTime"],
+                          "properties": {
+                            "totalChecks": { "type": "integer" },
+                            "healthy": { "type": "integer" },
+                            "degraded": { "type": "integer" },
+                            "down": { "type": "integer" },
+                            "healthyPercentage": { "type": "integer" },
+                            "avgResponseTime": { "type": "integer", "description": "Milliseconds" }
+                          }
+                        },
+                        "latestCheck": { "$ref": "#/components/schemas/ShadeCommanderCheck" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -3420,11 +3751,43 @@
     "/api/monitoring/notifications/status": {
       "get": {
         "tags": ["Monitoring"],
-        "summary": "Notification service status",
-        "description": "Get notification service status",
+        "summary": "Get the alert platforms",
+        "description": "Which alert platforms are set up. A platform is enabled when its environment variables are set.",
         "responses": {
           "200": {
-            "description": "Notification status"
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["initialized", "enabledPlatforms", "configuration"],
+                      "properties": {
+                        "initialized": { "type": "boolean" },
+                        "enabledPlatforms": { "type": "array", "items": { "type": "string", "enum": ["telegram", "discord", "pagerduty"] } },
+                        "configuration": {
+                          "type": "object",
+                          "required": ["telegram", "discord", "pagerduty"],
+                          "properties": {
+                            "telegram": { "$ref": "#/components/schemas/Enabled" },
+                            "discord": { "$ref": "#/components/schemas/Enabled" },
+                            "pagerduty": { "$ref": "#/components/schemas/Enabled" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -3432,11 +3795,51 @@
     "/api/monitoring/notifications/test": {
       "post": {
         "tags": ["Monitoring"],
-        "summary": "Test notification",
-        "description": "Send a test notification",
+        "summary": "Send a test alert",
+        "description": "Sends a test alert to every enabled platform. The top-level `success` is always true: `data.success` says whether any platform took it.",
         "responses": {
           "200": {
-            "description": "Test notification sent"
+            "description": "Sent, or not: check `data.success`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["success"],
+                      "properties": {
+                        "success": { "type": "boolean", "description": "True when at least one platform took it" },
+                        "error": { "type": "string", "description": "Only when no platform is enabled", "example": "No platforms configured" },
+                        "platforms": {
+                          "type": "object",
+                          "description": "Keyed by platform",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": ["success"],
+                            "properties": {
+                              "success": { "type": "boolean" },
+                              "messageId": { "type": "integer", "description": "Telegram only" },
+                              "dedupKey": { "type": "string", "description": "PagerDuty only" },
+                              "message": { "type": "string", "description": "PagerDuty only" },
+                              "error": { "type": "string" }
+                            }
+                          }
+                        },
+                        "successCount": { "type": "integer" },
+                        "totalPlatforms": { "type": "integer" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -3444,11 +3847,74 @@
     "/api/monitoring/metrics-stats": {
       "get": {
         "tags": ["Monitoring"],
-        "summary": "Get metrics statistics",
-        "description": "Get metrics collection statistics",
+        "summary": "Get example metrics numbers",
+        "description": "Fixed example numbers written in the code, not measurements.",
         "responses": {
           "200": {
-            "description": "Metrics statistics"
+            "description": "The fixed numbers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["last24Hours", "providerCosts", "performance"],
+                      "properties": {
+                        "last24Hours": {
+                          "type": "object",
+                          "required": ["totalMetrics", "httpRequests", "weatherApiCalls", "shadeControls", "musicControls", "bluetoothEvents"],
+                          "properties": {
+                            "totalMetrics": { "type": "integer" },
+                            "httpRequests": { "type": "integer" },
+                            "weatherApiCalls": { "type": "integer" },
+                            "shadeControls": { "type": "integer" },
+                            "musicControls": { "type": "integer" },
+                            "bluetoothEvents": { "type": "integer" }
+                          }
+                        },
+                        "providerCosts": {
+                          "type": "object",
+                          "required": ["estimated"],
+                          "properties": {
+                            "estimated": {
+                              "type": "object",
+                              "description": "Keyed by provider: `datadog`, `newrelic`, `splunk`, `elasticsearch`",
+                              "additionalProperties": {
+                                "type": "object",
+                                "required": ["estimatedCost"],
+                                "properties": {
+                                  "metrics": { "type": "integer" },
+                                  "dataPoints": { "type": "integer" },
+                                  "events": { "type": "integer" },
+                                  "documents": { "type": "integer" },
+                                  "estimatedCost": { "type": "number" }
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "performance": {
+                          "type": "object",
+                          "required": ["averageLatency", "successRate", "lastError"],
+                          "properties": {
+                            "averageLatency": { "type": "string", "example": "< 5ms" },
+                            "successRate": { "type": "string", "example": "99.9%" },
+                            "lastError": { "type": "string", "nullable": true, "description": "Always null" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithDetails" } } }
           }
         }
       }
@@ -3456,92 +3922,8 @@
     "/api/monitoring/test-metric": {
       "post": {
         "tags": ["Monitoring"],
-        "summary": "Send test metric",
-        "description": "Send a test metric to all providers",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "name": {
-                    "type": "string",
-                    "default": "test_metric"
-                  },
-                  "value": {
-                    "type": "number",
-                    "default": 1
-                  },
-                  "type": {
-                    "type": "string",
-                    "enum": ["gauge", "counter", "histogram"],
-                    "default": "gauge"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Test metric sent"
-          }
-        }
-      }
-    },
-    "/api/monitoring/test-event": {
-      "post": {
-        "tags": ["Monitoring"],
-        "summary": "Send test event",
-        "description": "Send a test event to all providers",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "title": {
-                    "type": "string",
-                    "default": "Test Event"
-                  },
-                  "text": {
-                    "type": "string",
-                    "default": "This is a test event from the monitoring API"
-                  },
-                  "level": {
-                    "type": "string",
-                    "enum": ["info", "warning", "error"],
-                    "default": "info"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Test event sent"
-          }
-        }
-      }
-    },
-    "/api/monitoring/config": {
-      "get": {
-        "tags": ["Monitoring"],
-        "summary": "Get monitoring configuration",
-        "description": "Get current monitoring configuration and enabled providers",
-        "responses": {
-          "200": {
-            "description": "Monitoring configuration"
-          }
-        }
-      }
-    },
-    "/api/monitoring/business-event": {
-      "post": {
-        "tags": ["Monitoring"],
-        "summary": "Record business event",
-        "description": "Record an important business/automation event",
+        "summary": "Send a test metric",
+        "description": "Sends one metric, tagged as a test, through every metrics provider in use. A failed send is only logged: the answer is 200 either way.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3549,33 +3931,230 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "event_type": {
-                    "type": "string",
-                    "description": "Type of event (e.g., 'scene_executed', 'shade_failure')"
-                  },
-                  "description": {
-                    "type": "string"
-                  },
-                  "metadata": {
-                    "type": "object"
-                  },
-                  "level": {
-                    "type": "string",
-                    "enum": ["info", "warning", "error"],
-                    "default": "info"
-                  }
-                },
-                "required": ["event_type"]
+                  "name": { "type": "string", "default": "test_metric" },
+                  "value": { "type": "number", "default": 1 },
+                  "type": { "type": "string", "default": "gauge", "description": "Such as `gauge`, `counter` or `histogram`" }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Event recorded"
+            "description": "Sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["metric", "duration", "timestamp", "providers"],
+                      "properties": {
+                        "metric": {
+                          "type": "object",
+                          "required": ["name", "value", "type"],
+                          "properties": {
+                            "name": { "type": "string" },
+                            "value": { "type": "number" },
+                            "type": { "type": "string" }
+                          }
+                        },
+                        "duration": { "type": "string", "example": "12ms" },
+                        "timestamp": { "type": "string", "format": "date-time" },
+                        "providers": { "$ref": "#/components/schemas/MetricsProviders" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithDetails" } } }
+          }
+        }
+      }
+    },
+    "/api/monitoring/test-event": {
+      "post": {
+        "tags": ["Monitoring"],
+        "summary": "Send a test event",
+        "description": "Sends one event, tagged as a test, through every metrics provider in use. A failed send is only logged: the answer is 200 either way.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": { "type": "string", "default": "Test Event" },
+                  "text": { "type": "string", "default": "This is a test event from the monitoring API" },
+                  "level": { "type": "string", "default": "info", "description": "Such as `info`, `warning` or `error`" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["event", "duration", "timestamp", "providers"],
+                      "properties": {
+                        "event": {
+                          "type": "object",
+                          "required": ["title", "text", "level"],
+                          "properties": {
+                            "title": { "type": "string" },
+                            "text": { "type": "string" },
+                            "level": { "type": "string" }
+                          }
+                        },
+                        "duration": { "type": "string", "example": "12ms" },
+                        "timestamp": { "type": "string", "format": "date-time" },
+                        "providers": { "$ref": "#/components/schemas/MetricsProviders" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithDetails" } } }
+          }
+        }
+      }
+    },
+    "/api/monitoring/config": {
+      "get": {
+        "tags": ["Monitoring"],
+        "summary": "Get the monitoring settings",
+        "description": "Whether each provider's environment variables are set; no keys are sent. A provider can be enabled here yet not in use: `GET /api/monitoring/dashboard` lists those in use.",
+        "responses": {
+          "200": {
+            "description": "Settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["prometheus", "providers", "settings"],
+                      "properties": {
+                        "prometheus": {
+                          "type": "object",
+                          "required": ["enabled", "endpoint"],
+                          "properties": {
+                            "enabled": { "type": "boolean" },
+                            "endpoint": { "type": "string", "example": "/metrics" }
+                          }
+                        },
+                        "providers": {
+                          "type": "object",
+                          "required": ["datadog", "splunk", "newrelic", "elasticsearch", "honeycomb"],
+                          "properties": {
+                            "datadog": { "$ref": "#/components/schemas/ProviderSettings" },
+                            "splunk": { "$ref": "#/components/schemas/ProviderSettings" },
+                            "newrelic": { "$ref": "#/components/schemas/ProviderSettings" },
+                            "elasticsearch": { "$ref": "#/components/schemas/ProviderSettings" },
+                            "honeycomb": { "$ref": "#/components/schemas/ProviderSettings" }
+                          }
+                        },
+                        "settings": {
+                          "type": "object",
+                          "required": ["samplingRate", "eventSamplingRate", "consoleMetrics", "debugMetrics"],
+                          "properties": {
+                            "samplingRate": { "type": "number", "example": 1 },
+                            "eventSamplingRate": { "type": "number", "example": 1 },
+                            "consoleMetrics": { "type": "boolean" },
+                            "debugMetrics": { "type": "boolean" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithDetails" } } }
+          }
+        }
+      }
+    },
+    "/api/monitoring/business-event": {
+      "post": {
+        "tags": ["Monitoring"],
+        "summary": "Record an automation event",
+        "description": "Sends an event titled `Home Automation: <event_type>` through every metrics provider in use, and counts it as a business metric. A failed send is only logged.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["event_type"],
+                "properties": {
+                  "event_type": { "type": "string", "example": "scene_executed" },
+                  "description": { "type": "string", "description": "Defaults to `<event_type> event occurred`" },
+                  "metadata": { "type": "object", "description": "Added to the event's tags", "additionalProperties": true },
+                  "level": { "type": "string", "default": "info", "description": "Such as `info`, `warning` or `error`" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["event_type", "description", "level", "timestamp"],
+                      "properties": {
+                        "event_type": { "type": "string" },
+                        "description": { "type": "string" },
+                        "level": { "type": "string" },
+                        "timestamp": { "type": "string", "format": "date-time" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid request"
+            "description": "`event_type` is missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithDetails" } } }
           }
         }
       }
@@ -3583,11 +4162,65 @@
     "/api/monitoring/dashboard": {
       "get": {
         "tags": ["Monitoring"],
-        "summary": "Get monitoring dashboard data",
-        "description": "Get comprehensive dashboard data for all monitoring providers",
+        "summary": "Get the monitoring dashboard",
+        "description": "The providers in use, with links. Nothing is checked: every provider is reported healthy, and `alerts` and `recentEvents` are always empty.",
         "responses": {
           "200": {
-            "description": "Dashboard data"
+            "description": "Dashboard",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["overview", "providers", "quickLinks", "alerts", "recentEvents"],
+                      "properties": {
+                        "overview": {
+                          "type": "object",
+                          "required": ["totalProviders", "enabledProviders", "healthyProviders", "lastUpdate"],
+                          "properties": {
+                            "totalProviders": { "type": "integer", "description": "Counting Prometheus" },
+                            "enabledProviders": { "type": "integer", "description": "Counting Prometheus" },
+                            "healthyProviders": { "type": "integer", "description": "Same as `enabledProviders`: not checked" },
+                            "lastUpdate": { "type": "string", "format": "date-time" }
+                          }
+                        },
+                        "providers": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["name", "type", "status", "url"],
+                            "properties": {
+                              "name": { "type": "string", "example": "Datadog" },
+                              "type": { "type": "string", "example": "datadog" },
+                              "status": { "type": "string", "enum": ["healthy"], "description": "Always healthy: not checked" },
+                              "url": { "type": "string", "nullable": true, "description": "The provider's dashboard" }
+                            }
+                          }
+                        },
+                        "quickLinks": {
+                          "type": "object",
+                          "required": ["prometheus", "grafana"],
+                          "properties": {
+                            "prometheus": { "type": "string", "example": "http://localhost:9090" },
+                            "grafana": { "type": "string", "example": "http://localhost:3000" }
+                          }
+                        },
+                        "alerts": { "type": "array", "description": "Always empty", "maxItems": 0, "items": { "type": "object" } },
+                        "recentEvents": { "type": "array", "description": "Always empty", "maxItems": 0, "items": { "type": "object" } }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithDetails" } } }
           }
         }
       }
@@ -3660,11 +4293,12 @@
     "/api/dashboard": {
       "get": {
         "tags": ["Health"],
-        "summary": "Get dashboard data",
-        "description": "Get comprehensive dashboard data for frontend",
+        "summary": "Service status page",
+        "description": "An HTML page showing each service's health and the retry and recovery counts.",
         "responses": {
           "200": {
-            "description": "Dashboard data"
+            "description": "The page",
+            "content": { "text/html": { "schema": { "type": "string" } } }
           }
         }
       }
@@ -3711,11 +4345,40 @@
     "/api/shade-commander/reconnect": {
       "post": {
         "tags": ["Health"],
-        "summary": "Reconnect to ShadeCommander",
-        "description": "Force reconnection to ShadeCommander microservice",
+        "summary": "Reconnect ShadeCommander's Arduino",
+        "description": "Asks ShadeCommander to reconnect to the Arduino (its `POST /arduino/reconnect`) and passes its answer on. That can take up to 15 seconds.",
         "responses": {
           "200": {
-            "description": "Reconnection initiated"
+            "description": "ShadeCommander's answer: check `success`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string", "example": "Reconnection successful" },
+                    "status": {
+                      "type": "object",
+                      "description": "The Arduino connection afterwards. Absent when ShadeCommander hit an error",
+                      "required": ["connected", "port", "last_successful_command", "last_health_check", "next_health_check"],
+                      "properties": {
+                        "connected": { "type": "boolean" },
+                        "port": { "type": "string", "nullable": true, "example": "/dev/ttyUSB0" },
+                        "last_successful_command": { "type": "string", "nullable": true, "description": "ShadeCommander's local time" },
+                        "last_health_check": { "type": "string", "nullable": true, "description": "ShadeCommander's local time" },
+                        "next_health_check": { "type": "string", "nullable": true, "description": "ShadeCommander's local time" }
+                      }
+                    },
+                    "error": { "type": "string", "description": "Only when ShadeCommander hit an error" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "ShadeCommander couldn't be reached, answered with an error status, or took over 15 seconds",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
           }
         }
       }
@@ -4599,18 +5262,6 @@
   },
   "components": {
     "schemas": {
-      "ConfigResponse": {
-        "type": "object",
-        "properties": {
-          "success": {
-            "type": "boolean"
-          },
-          "data": {
-            "type": "object",
-            "description": "Complete application configuration"
-          }
-        }
-      },
       "Error": {
         "type": "object",
         "description": "An error with only a message",
@@ -4937,6 +5588,409 @@
           "name": { "type": "string", "example": "Crowd Faves" },
           "description": { "type": "string", "example": "What the mode plays" },
           "active": { "type": "boolean", "description": "True for the station's current mode" }
+        }
+      },
+      "Config": {
+        "type": "object",
+        "description": "The config file (`config/config.json`) merged with built-in defaults, which supply the five required sections. `PUT /api/config/{path}` and `POST /api/config` can store any path, and it then appears here too. Scheduler settings are separate, under `/api/scheduler`.",
+        "required": ["location", "wakeUpTime", "homeStatus", "shadeScenes", "music"],
+        "properties": {
+          "location": {
+            "type": "object",
+            "description": "Not read by the backend",
+            "required": ["zipCode", "city", "state"],
+            "properties": {
+              "zipCode": { "type": "string", "example": "12345" },
+              "city": { "type": "string", "example": "ExampleCity" },
+              "state": { "type": "string", "example": "CO" }
+            }
+          },
+          "wakeUpTime": {
+            "type": "object",
+            "description": "Not read by the backend: the wake-up alarm is set under `/api/scheduler/wake-up`",
+            "required": ["defaultTime", "nextWakeUpTime"],
+            "properties": {
+              "defaultTime": { "type": "string", "description": "24-hour HH:MM", "example": "07:45" },
+              "nextWakeUpTime": { "type": "string", "nullable": true, "description": "Set by `POST /api/config/wake-up-time`" }
+            }
+          },
+          "homeStatus": {
+            "type": "object",
+            "required": ["status", "awayPeriods"],
+            "properties": {
+              "status": { "type": "string", "enum": ["home", "away"], "description": "In `GET /api/config` and `GET /api/config/homeStatus`, the computed status: `away` when set to away or today falls in an away period" },
+              "awayPeriods": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["start", "end"],
+                  "properties": {
+                    "start": { "type": "string", "format": "date", "example": "2026-01-10" },
+                    "end": { "type": "string", "format": "date", "description": "Inclusive", "example": "2026-01-17" }
+                  }
+                }
+              }
+            }
+          },
+          "shadeScenes": {
+            "type": "object",
+            "description": "The shade service reads only `enableRepeatCommands` and `repeatCommandCount`; scene times are set under `/api/scheduler`",
+            "required": ["goodMorningTime", "goodAfternoonOffset", "goodEveningOffset", "goodNightOffset", "riseAndShineTime", "letTheSunInDelay", "startTheDayDelay", "enableRepeatCommands", "repeatCommandCount"],
+            "properties": {
+              "goodMorningTime": { "type": "string", "example": "07:45" },
+              "goodAfternoonOffset": { "type": "integer" },
+              "goodEveningOffset": { "type": "integer" },
+              "goodNightOffset": { "type": "integer" },
+              "riseAndShineTime": { "type": "string", "example": "07:45" },
+              "letTheSunInDelay": { "type": "integer" },
+              "startTheDayDelay": { "type": "integer" },
+              "enableRepeatCommands": { "type": "boolean" },
+              "repeatCommandCount": { "type": "integer", "example": 2 }
+            }
+          },
+          "music": {
+            "type": "object",
+            "required": ["defaultStation", "wakeUpWithMusic", "wakeUpVolume", "keepConnected"],
+            "properties": {
+              "defaultStation": { "type": "string", "description": "A Pandora station id, read by the Pianobar service", "example": "123456789012345678" },
+              "wakeUpWithMusic": { "type": "boolean", "description": "Not read by the backend" },
+              "wakeUpVolume": { "type": "integer", "description": "Not read by the backend" },
+              "keepConnected": { "type": "boolean", "description": "As `GET /api/bluetooth/keep-connected` reports it" }
+            }
+          },
+          "weather": {
+            "type": "object",
+            "description": "Read by the weather service, which has its own defaults when this is absent",
+            "properties": {
+              "city": { "type": "string", "example": "ExampleCity" },
+              "latitude": { "type": "number", "example": 40.0 },
+              "longitude": { "type": "number", "example": -105.0 },
+              "units": { "type": "string", "example": "imperial" },
+              "cacheTimeout": { "type": "integer", "description": "Milliseconds", "example": 300000 },
+              "requestTimeout": { "type": "integer", "description": "Milliseconds", "example": 10000 },
+              "useOneCallAPI": { "type": "boolean" },
+              "updateInterval": { "type": "integer", "description": "Milliseconds", "example": 300000 },
+              "manualCooldown": { "type": "integer", "description": "Milliseconds", "example": 10000 },
+              "dailyLimit": { "type": "integer", "description": "OpenWeatherMap calls a day", "example": 999 },
+              "pollInterval": { "type": "integer", "description": "Not read by the backend" }
+            }
+          },
+          "cameras": {
+            "type": "object",
+            "description": "Read by the camera routes",
+            "properties": {
+              "hubUrl": { "type": "string", "description": "Where the live-video WebSocket connects", "example": "http://127.0.0.1:1984" },
+              "frigateApiUrl": { "type": "string", "example": "http://127.0.0.1:5000" },
+              "frigateUiUrl": { "type": "string", "description": "Sent to the page by `GET /api/cameras`", "example": "https://frigate.example:8971" },
+              "batteryApi": {
+                "type": "object",
+                "description": "Used by `GET /api/cameras/battery/{cam}`",
+                "properties": {
+                  "url": { "type": "string", "example": "http://bridge.example:5000" },
+                  "username": { "type": "string" },
+                  "password": { "type": "string", "nullable": true, "enum": ["[hidden]"], "description": "Never sent: `[hidden]`, or null when unset" }
+                }
+              },
+              "list": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "name", "mode", "frigate"],
+                  "properties": {
+                    "id": { "type": "string", "example": "camera-1" },
+                    "name": { "type": "string", "example": "Camera 1" },
+                    "mode": { "type": "string", "description": "`wake` marks a battery camera, which `GET /api/cameras/battery/{cam}` serves", "example": "live" },
+                    "frigate": { "type": "boolean", "description": "True for cameras Frigate handles" }
+                  }
+                }
+              }
+            }
+          },
+          "alarm": {
+            "type": "object",
+            "properties": {
+              "notifications": {
+                "type": "object",
+                "description": "Read by the alarm notification service, which pushes wake-up settings to the bedside alarm",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "deviceUrl": { "type": "string", "description": "The bedside alarm's address", "example": "http://alarm.example:5000" },
+                  "timeout": { "type": "integer", "description": "Milliseconds", "example": 5000 },
+                  "maxRetries": { "type": "integer", "example": 3 }
+                }
+              }
+            }
+          }
+        }
+      },
+      "WeatherCurrent": {
+        "type": "object",
+        "description": "Current conditions from One Call, in the configured units (`weather.units`; imperial gives °F and mph)",
+        "required": ["location", "temperature", "weather", "humidity", "pressure", "wind", "cloudiness", "uvIndex", "dewPoint", "currentTime", "lastUpdated"],
+        "properties": {
+          "location": {
+            "type": "object",
+            "required": ["name", "country"],
+            "properties": {
+              "name": { "type": "string", "description": "`weather.city` from the settings", "example": "ExampleCity" },
+              "country": { "type": "string", "description": "Always `US`", "example": "US" }
+            }
+          },
+          "temperature": {
+            "type": "object",
+            "required": ["current", "feelsLike"],
+            "properties": {
+              "current": { "type": "integer", "example": 21 },
+              "feelsLike": { "type": "integer", "example": 14 }
+            }
+          },
+          "weather": { "$ref": "#/components/schemas/WeatherCondition" },
+          "humidity": { "type": "number", "description": "Percent" },
+          "pressure": { "type": "number", "description": "hPa" },
+          "wind": {
+            "type": "object",
+            "required": ["speed", "direction"],
+            "properties": {
+              "speed": { "type": "number" },
+              "direction": { "type": "number", "description": "Degrees; 0 when OpenWeatherMap gives none" }
+            }
+          },
+          "cloudiness": { "type": "number", "description": "Percent" },
+          "visibility": { "type": "number", "description": "Metres. Absent when OpenWeatherMap gives none" },
+          "uvIndex": { "type": "number" },
+          "dewPoint": { "type": "number" },
+          "currentTime": { "type": "string", "description": "When OpenWeatherMap measured it: local time, with no zone", "example": "2026-12-10T01:00:00.000" },
+          "lastUpdated": { "type": "string", "description": "When the data was fetched: local time, with no zone", "example": "2026-12-10T01:04:12.345" }
+        }
+      },
+      "WeatherCondition": {
+        "type": "object",
+        "required": ["description", "icon", "main"],
+        "properties": {
+          "description": { "type": "string", "example": "light snow" },
+          "icon": { "type": "string", "description": "OpenWeatherMap icon code", "example": "13n" },
+          "main": { "type": "string", "example": "Snow" }
+        }
+      },
+      "WeatherHour": {
+        "type": "object",
+        "description": "One hour (One Call) or one 3-hour step (older API)",
+        "required": ["timestamp", "time", "temperature", "feelsLike", "humidity", "pressure", "weather", "windSpeed", "windDirection", "cloudiness", "precipitationProbability", "rainfall", "snowfall"],
+        "properties": {
+          "timestamp": { "type": "string", "description": "Local time with no zone (One Call), or local time marked `Z` (older API)" },
+          "time": { "type": "string", "example": "3 PM" },
+          "temperature": { "type": "integer" },
+          "feelsLike": { "type": "integer" },
+          "humidity": { "type": "number", "description": "Percent" },
+          "pressure": { "type": "number", "description": "hPa" },
+          "weather": { "$ref": "#/components/schemas/WeatherCondition" },
+          "windSpeed": { "type": "number" },
+          "windDirection": { "type": "number", "description": "Degrees; 0 when OpenWeatherMap gives none" },
+          "windGust": { "type": "number", "description": "One Call only; 0 when OpenWeatherMap gives none" },
+          "cloudiness": { "type": "number", "description": "Percent" },
+          "uvIndex": { "type": "number", "description": "One Call only" },
+          "dewPoint": { "type": "number", "description": "One Call only" },
+          "precipitationProbability": { "type": "integer", "description": "Percent" },
+          "rainfall": { "type": "number", "description": "mm in the hour (One Call) or 3 hours (older API)" },
+          "snowfall": { "type": "number", "description": "mm in the hour (One Call) or 3 hours (older API)" },
+          "visibility": { "type": "number", "description": "One Call only. Metres; 10000 when OpenWeatherMap gives none" }
+        }
+      },
+      "WeatherDay": {
+        "type": "object",
+        "required": ["date", "dayOfWeek", "min", "max", "avg", "weatherMain", "icon", "precipitationProbability", "hourly"],
+        "properties": {
+          "date": { "type": "string", "format": "date", "description": "Local date" },
+          "dayOfWeek": { "type": "string", "example": "Thu" },
+          "min": { "type": "integer" },
+          "max": { "type": "integer" },
+          "avg": { "type": "integer", "description": "Midway between min and max (One Call), or the mean of the 3-hour steps (older API)" },
+          "morning": { "type": "integer", "description": "One Call only" },
+          "day": { "type": "integer", "description": "One Call only" },
+          "evening": { "type": "integer", "description": "One Call only" },
+          "night": { "type": "integer", "description": "One Call only" },
+          "weatherMain": { "type": "string", "description": "A description, despite the name", "example": "light snow" },
+          "weatherCategory": { "type": "string", "description": "One Call only", "example": "Snow" },
+          "icon": { "type": "string", "example": "13d" },
+          "precipitationProbability": { "type": "integer", "description": "Percent" },
+          "rainfall": { "type": "number", "description": "One Call only. mm" },
+          "snowfall": { "type": "number", "description": "One Call only. mm" },
+          "humidity": { "type": "number", "description": "One Call only. Percent" },
+          "pressure": { "type": "number", "description": "One Call only. hPa" },
+          "windSpeed": { "type": "number", "description": "One Call only" },
+          "windDirection": { "type": "number", "description": "One Call only. Degrees" },
+          "windGust": { "type": "number", "description": "One Call only" },
+          "cloudiness": { "type": "number", "description": "One Call only. Percent" },
+          "uvIndex": { "type": "number", "description": "One Call only" },
+          "dewPoint": { "type": "number", "description": "One Call only" },
+          "moonPhase": { "type": "number", "description": "One Call only. 0 and 1 are new moon, 0.5 full" },
+          "sunrise": { "type": "string", "format": "date-time", "description": "One Call only. UTC" },
+          "sunset": { "type": "string", "format": "date-time", "description": "One Call only. UTC" },
+          "summary": { "type": "string", "description": "One Call only" },
+          "hourly": { "type": "array", "description": "The hours of this day within the next 48 (One Call): empty for later days", "items": { "$ref": "#/components/schemas/WeatherHour" } }
+        }
+      },
+      "WeatherAlert": {
+        "type": "object",
+        "description": "A weather alert, with a severity worked out from its name",
+        "required": ["id", "event", "start", "end", "severity", "color", "urgency", "tags", "startFormatted", "endFormatted", "isActive", "isMountainRelevant"],
+        "properties": {
+          "id": { "type": "string" },
+          "event": { "type": "string", "example": "Winter Storm Warning" },
+          "description": { "type": "string" },
+          "start": { "type": "string", "format": "date-time" },
+          "end": { "type": "string", "format": "date-time" },
+          "sender": { "type": "string" },
+          "severity": { "type": "string", "enum": ["severe", "moderate", "advisory"] },
+          "color": { "type": "string", "enum": ["red", "yellow", "blue"] },
+          "urgency": { "type": "string", "enum": ["immediate", "prepare", "monitor"] },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "startFormatted": { "type": "string", "example": "Thu, Dec 10, 3:00 PM" },
+          "endFormatted": { "type": "string" },
+          "isActive": { "type": "boolean" },
+          "isMountainRelevant": { "type": "boolean", "description": "The name mentions snow, wind, winter, avalanche, freeze or cold" }
+        }
+      },
+      "WeatherForecast": {
+        "type": "object",
+        "required": ["location", "days", "forecasts", "lastUpdated"],
+        "properties": {
+          "location": { "type": "string", "example": "ExampleCity, US" },
+          "days": { "type": "array", "description": "8 days (One Call) or 5 to 6 (older API)", "items": { "$ref": "#/components/schemas/WeatherDay" } },
+          "allHourly": { "type": "array", "description": "One Call only. The next 48 hours", "items": { "$ref": "#/components/schemas/WeatherHour" } },
+          "hourly": {
+            "type": "array",
+            "description": "One Call only. The next 48 hours, flat",
+            "items": {
+              "type": "object",
+              "required": ["datetime", "temperature", "feelsLike", "humidity", "pressure", "description", "icon", "main", "windSpeed", "windDirection", "cloudiness", "uvIndex", "precipitationProbability", "rainfall", "snowfall"],
+              "properties": {
+                "datetime": { "type": "string", "format": "date-time", "description": "Local time, though marked `Z`" },
+                "temperature": { "type": "integer" },
+                "feelsLike": { "type": "integer" },
+                "humidity": { "type": "number" },
+                "pressure": { "type": "number" },
+                "description": { "type": "string" },
+                "icon": { "type": "string" },
+                "main": { "type": "string" },
+                "windSpeed": { "type": "number" },
+                "windDirection": { "type": "number" },
+                "cloudiness": { "type": "number" },
+                "uvIndex": { "type": "number" },
+                "precipitationProbability": { "type": "integer" },
+                "rainfall": { "type": "number" },
+                "snowfall": { "type": "number" }
+              }
+            }
+          },
+          "forecasts": {
+            "type": "array",
+            "description": "One a day (One Call) or one every 3 hours (older API)",
+            "items": {
+              "type": "object",
+              "required": ["datetime", "temperature", "description", "icon", "main", "precipitationProbability", "rainfall", "cloudiness"],
+              "properties": {
+                "datetime": { "type": "string", "format": "date-time", "description": "Local time, though marked `Z`" },
+                "temperature": { "type": "integer" },
+                "tempMin": { "type": "integer", "description": "One Call only" },
+                "tempMax": { "type": "integer", "description": "One Call only" },
+                "feelsLike": { "type": "integer", "description": "Older API only" },
+                "humidity": { "type": "number", "description": "Older API only" },
+                "pressure": { "type": "number", "description": "Older API only" },
+                "description": { "type": "string" },
+                "icon": { "type": "string" },
+                "main": { "type": "string" },
+                "windSpeed": { "type": "number", "description": "Older API only" },
+                "windDirection": { "type": "number", "description": "Older API only" },
+                "cloudiness": { "type": "number" },
+                "precipitationProbability": { "type": "integer" },
+                "rainfall": { "type": "number" },
+                "snowfall": { "type": "number", "description": "Older API only" }
+              }
+            }
+          },
+          "alerts": { "type": "array", "description": "One Call only", "items": { "$ref": "#/components/schemas/WeatherAlert" } },
+          "lastUpdated": { "type": "string", "format": "date-time", "description": "When the data was formatted (UTC)" }
+        }
+      },
+      "WeatherRefreshStatus": {
+        "type": "object",
+        "description": "Whether the page may offer a manual refresh: after the cooldown (`weather.manualCooldown`), and while fewer than 900 calls have been made today",
+        "required": ["allowed", "reason", "cooldownRemaining", "dailyUsage", "dailyLimit", "usagePercent"],
+        "properties": {
+          "allowed": { "type": "boolean" },
+          "reason": { "type": "string", "enum": ["allowed", "cooldown", "daily_limit"] },
+          "cooldownRemaining": { "type": "integer", "description": "Seconds" },
+          "dailyUsage": { "type": "integer" },
+          "dailyLimit": { "type": "integer" },
+          "usagePercent": { "type": "number" }
+        }
+      },
+      "GoveeSensor": {
+        "type": "object",
+        "description": "One Govee sensor's latest reading",
+        "required": ["temp_f", "humidity", "battery", "rssi", "lastSeen", "stale"],
+        "properties": {
+          "label": { "type": "string", "description": "Display name", "example": "Bedroom" },
+          "temp_f": { "type": "number", "nullable": true },
+          "humidity": { "type": "number", "nullable": true, "description": "Percent" },
+          "battery": { "type": "number", "nullable": true, "description": "Percent" },
+          "rssi": { "type": "number", "nullable": true, "description": "Signal strength, dBm" },
+          "lastSeen": { "type": "string", "nullable": true, "description": "Local time, with no zone", "example": "2026-12-10T01:00:00" },
+          "stale": { "type": "boolean", "description": "No reading for 5 minutes, or never" }
+        }
+      },
+      "Enabled": {
+        "type": "object",
+        "required": ["enabled"],
+        "properties": {
+          "enabled": { "type": "boolean" }
+        }
+      },
+      "ProviderSettings": {
+        "type": "object",
+        "required": ["enabled", "configured"],
+        "properties": {
+          "enabled": { "type": "boolean", "description": "Its required environment variables are set" },
+          "configured": { "type": "boolean", "description": "All its environment variables are set" }
+        }
+      },
+      "MetricsProviders": {
+        "type": "object",
+        "description": "The metrics providers in use, keyed by name: any of `datadog`, `splunk`, `newrelic`, `elasticsearch`, `honeycomb`, and always `console`",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["enabled", "type"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "type": { "type": "string", "example": "datadog" }
+          }
+        }
+      },
+      "ShadeCommanderHealthDetails": {
+        "type": "object",
+        "description": "From ShadeCommander's `/health`; all null when it's down",
+        "required": ["fastapi_responding", "arduino_connected", "database_accessible", "last_command_time", "uptime_seconds", "overall_status"],
+        "properties": {
+          "fastapi_responding": { "type": "boolean" },
+          "arduino_connected": { "type": "boolean", "nullable": true },
+          "database_accessible": { "type": "boolean", "nullable": true },
+          "last_command_time": { "type": "string", "nullable": true },
+          "uptime_seconds": { "type": "number", "nullable": true },
+          "overall_status": { "type": "string", "description": "ShadeCommander's own status, or `unreachable`", "example": "healthy" }
+        }
+      },
+      "ShadeCommanderCheck": {
+        "type": "object",
+        "description": "One check by the background ShadeCommander monitor",
+        "required": ["timestamp", "status", "responseTime", "details"],
+        "properties": {
+          "timestamp": { "type": "string", "format": "date-time" },
+          "status": { "type": "string", "enum": ["healthy", "degraded", "down"] },
+          "responseTime": { "type": "integer", "description": "Milliseconds" },
+          "error": { "type": "string", "description": "Only when down" },
+          "errorType": { "type": "string", "description": "Only when down" },
+          "details": { "$ref": "#/components/schemas/ShadeCommanderHealthDetails" }
         }
       },
       "ServiceStatus": {

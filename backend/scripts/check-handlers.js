@@ -565,7 +565,10 @@ function compareRoute(spec, route) {
 
 function fingerprint(route, facts) {
   const h = crypto.createHash('sha256');
+  // A handler that isn't a function here (such as a call to a service's factory) has no
+  // code to read: hash its expression, so pointing the route elsewhere still voids a review.
   if (route.handler) h.update(route.source.slice(route.handler.start, route.handler.end));
+  else h.update(`handler: ${route.handlerText}`);
   for (const f of facts ? facts.helpers : []) h.update(route.source.slice(f.start, f.end));
   return h.digest('hex').slice(0, 12);
 }

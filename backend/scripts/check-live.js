@@ -170,6 +170,51 @@ const PLAN = {
   'GET /api/bluetooth/keep-connected': { calls: [{}] },
   'GET /api/bluetooth/link-health': { calls: [{}] },
 
+  // ---- Server-level routes ----
+  'GET /ping': { calls: [{}] },
+  'GET /metrics': { calls: [{}] },
+  'GET /api/dashboard': { calls: [{}] },
+
+  // ---- Configuration ---- (reads configManager's in-memory copy; the whole-config call proves passwords are hidden)
+  'GET /api/config': { calls: [{}] },
+  'GET /api/config/{path}': {
+    calls: [
+      { path: '/api/config/homeStatus' },
+      { path: '/api/config/homeStatus.awayPeriods' },
+      { path: '/api/config/no.such.setting', expect: 404 },
+    ],
+  },
+
+  // ---- Monitoring ----
+  'GET /api/monitoring/status': { skip: 'sends a monitoring_health_check gauge to every metrics provider in use' },
+  'GET /api/monitoring/shadecommander-health': {
+    skip: 'sends metrics to every provider in use, and an event when ShadeCommander is degraded or down; the same check, run by the background monitor, is checked through shadecommander-stats',
+  },
+  'GET /api/monitoring/shadecommander-stats': { calls: [{}] },
+  'GET /api/monitoring/notifications/status': { calls: [{}] },
+  'GET /api/monitoring/metrics-stats': { calls: [{}] },
+  'GET /api/monitoring/config': { calls: [{}] },
+  'GET /api/monitoring/dashboard': { calls: [{}] },
+
+  // ---- State ---- (reads data/cache/app_state.json; it only writes the file if it is missing)
+  'GET /api/state': { calls: [{}] },
+
+  // ---- Weather ---- (never refresh=true: a cache older than weather.cacheTimeout costs one OpenWeatherMap
+  // call, as the page's own polling does; sun-times is only called for today, which is cached)
+  'GET /api/weather/current': { calls: [{}] },
+  'GET /api/weather/forecast': { calls: [{}] },
+  'GET /api/weather/sun-times': { calls: [{}, { query: { date: 'not-a-date' }, expect: 400 }] },
+  'GET /api/weather/temperatures': { calls: [{}] },
+  'GET /api/weather/usage': { calls: [{}] },
+  'GET /api/weather/can-refresh': { calls: [{}] },
+  'GET /api/weather/map-tile/{layer}/{z}/{x}/{y}': {
+    calls: [
+      { path: '/api/weather/map-tile/clouds_new/0/0/0' },
+      { path: '/api/weather/map-tile/no_such_layer/0/0/0', expect: 400 },
+      { path: '/api/weather/map-tile/clouds_new/19/0/0', expect: 400 },
+    ],
+  },
+
   // ---- Pianobar ---- (these only read files, pgrep and the in-memory sync state; status rewrites a
   // stale status file as stopped, the same correction the WebSocket service makes on connect)
   'GET /api/pianobar/status': { calls: [{}, { query: { silent: 'true' } }] },

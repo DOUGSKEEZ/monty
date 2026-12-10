@@ -109,7 +109,8 @@ function changedSections(mutated, renderFn, baseSections) {
 }
 
 // Changes every leaf value of the spec in turn; returns what went wrong.
-function valueFailures(renderFn) {
+// stopAfter: give up after that many failures (for tests that only need to see one).
+function valueFailures(renderFn, { stopAfter = Infinity } = {}) {
   const baseSections = sections(renderFn(spec));
   const failures = [];
   let checked = 0;
@@ -135,6 +136,7 @@ function valueFailures(renderFn) {
       for (const i of want) if (!md[i].text.includes(String(marker))) failures.push(`${where}: value missing from ${baseSections[i].head}`);
     }
     checked++;
+    if (failures.length >= stopAfter) return { failures, checked, refused, n, stopped: true };
   }
   if (checked + refused !== n) failures.push(`only ${checked + refused} of ${n} values accounted for`);
   return { failures, checked, refused, n };
@@ -163,8 +165,10 @@ test('every value in the spec shows up in the right sections, and only there', (
 test('the value test catches a generator that drops something', () => {
   // A broken generator that leaves out examples must fail the test above.
   const broken = s => render(s).replace(/ ?Example: [^|\n]*?\.(?= \||$)/gm, '');
-  const { failures } = valueFailures(broken);
-  assert.ok(failures.some(f => /example/.test(f)), 'dropping examples is detected');
+  // The broken generator differs only in examples, so the first failure must be an example.
+  const { failures, stopped } = valueFailures(broken, { stopAfter: 1 });
+  assert.ok(stopped, 'a failure was found');
+  assert.match(failures[0], /example/, 'dropping examples is detected');
 });
 
 test('every renameable key shows up in the right sections', () => {

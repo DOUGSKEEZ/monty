@@ -64,6 +64,26 @@
     "reviewed": "2026-12-09",
     "note": "503 sends the circuit breaker's fallback, schedulerFallback() in scheduler.js: { success: false, error, fallback: true } (SchedulerUnavailable). 200 checked by docs:live."
   },
+  "GET /api/state": {
+    "fingerprint": "176bb4fe553e",
+    "reviewed": "2026-12-10",
+    "note": "Sends the parsed state file as-is. initializeStateFile() creates it as { currentSong: null, lastUpdated }, and both PUT routes set lastUpdated on every write, so lastUpdated is always there; other keys are whatever was stored. docs:live checks it."
+  },
+  "GET /api/weather/map-tile/{layer}/{z}/{x}/{y}": {
+    "fingerprint": "f346cecaab13",
+    "reviewed": "2026-12-10",
+    "note": "Pipes OpenWeatherMap's tile response to res after setting Content-Type image/png, Cache-Control public max-age=600 and Access-Control-Allow-Origin *. The upstream status isn't forwarded, so the answer is 200 image/png whatever OpenWeatherMap sent. JSON errors come before any header: 500 with no API key, 400 for a bad layer or zoom, 500 on a request error or the 10 s timeout. docs:live checks the 200 image/png and both 400s."
+  },
+  "GET /api/weather/sun-times": {
+    "fingerprint": "ac9512d853ea",
+    "reviewed": "2026-12-10",
+    "note": "WeatherService.getSunriseSunsetTimes() returns { success: true, data } from the cache file (data plus cached_at and expires_at) or from a fresh fetch, and otherwise throws (retryOperation rethrows after 2 retries). So the route's res.status(500).json(result) branch is unreachable, and failures are the catch's { success: false, error }. docs:live checks a cache hit and the 400."
+  },
+  "GET /metrics": {
+    "fingerprint": "e09dd91eff10",
+    "reviewed": "2026-12-10",
+    "note": "Handler is PrometheusMetricsService.getMetricsHandler() (src/services/PrometheusMetricsService.js): it sets Content-Type to prom-client's register.contentType (text/plain; version=0.0.4) and ends with register.metrics(); on an error, 500 with the text 'Error generating metrics'. The fingerprint covers only the route's handler expression, not that service code. docs:live checks the 200."
+  },
   "POST /api/bluetooth/connect": {
     "fingerprint": "2e029fe0a4bf",
     "reviewed": "2026-12-09",
@@ -139,6 +159,11 @@
     "reviewed": "2026-12-09",
     "note": "req.body also goes to validateWakeUpSound(), which destructures wake_mode, mp3_track, snooze_minutes, radio_station and pandora_station, and to applyWakeUpSound(), which copies those same five keys: exactly the WakeUpSound schema."
   },
+  "POST /api/shade-commander/reconnect": {
+    "fingerprint": "c30721892cc5",
+    "reviewed": "2026-12-10",
+    "note": "Sends ShadeCommander's POST /arduino/reconnect answer as-is (shades/commander/routers/health.py): force_arduino_reconnect() returns { success, message, status } (status from ArduinoConnection.get_status(): connected, port, last_successful_command, last_health_check, next_health_check), or the endpoint's except branch returns { success: false, error, message }; both are 200. axios throws on a connection error, a non-2xx status or the 15 s timeout: 500 { success, error, message }."
+  },
   "PUT /api/scheduler/scenes": {
     "fingerprint": "bef5a2fa463c",
     "reviewed": "2026-12-09",
@@ -153,5 +178,10 @@
     "fingerprint": "1b789b262115",
     "reviewed": "2026-12-09",
     "note": "req.body also goes to validateWakeUpSound(), which destructures wake_mode, mp3_track, snooze_minutes, radio_station and pandora_station, and to applyWakeUpSound(), which copies those same five keys: exactly the WakeUpSound schema."
+  },
+  "PUT /api/state": {
+    "fingerprint": "6c47d449f84d",
+    "reviewed": "2026-12-10",
+    "note": "Copies every key of req.body except lastUpdated into the state file and echoes the body as `updates`. With no JSON body, Object.keys(undefined) throws into the catch: 500 { error }."
   }
 }
