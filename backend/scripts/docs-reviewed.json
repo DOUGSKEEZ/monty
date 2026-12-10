@@ -7,16 +7,51 @@
   "GET /api/jukebox/queue": {
     "fingerprint": "f5b38c1e2bdf",
     "reviewed": "2026-12-09",
-    "note": "200 spreads JukeboxService.getQueue(), read: returns { onDeck, inTheHole }, each a queue track or null. docs:live has seen both slots null only."
+    "note": "200 spreads JukeboxService.getQueue(), read: returns { onDeck, inTheHole }, each a queue track or null. docs:live passed 2026-12-09 with both slots empty and both full."
   },
   "GET /api/jukebox/status": {
     "fingerprint": "9f6ff3c32a7a",
     "reviewed": "2026-12-09",
-    "note": "200 spreads JukeboxService.getStatus(), read: returns { isPlaying, currentTrack, position, duration, queue }; currentTrack is set in playYouTube()/playLocal(). docs:live has seen the idle state only."
+    "note": "200 spreads JukeboxService.getStatus(), read: returns { isPlaying, currentTrack, position, duration, queue }; currentTrack is set in playYouTube()/playLocal(). docs:live passed 2026-12-09 idle, playing a library track with a full queue, and playing a YouTube track."
+  },
+  "GET /api/scheduler/config": {
+    "fingerprint": "976d7bdaa0f8",
+    "reviewed": "2026-12-09",
+    "note": "503 sends the circuit breaker's fallback, schedulerFallback() in scheduler.js: { success: false, error, fallback: true } (SchedulerUnavailable). 200 checked by docs:live."
+  },
+  "GET /api/scheduler/status": {
+    "fingerprint": "a427758b0b6a",
+    "reviewed": "2026-12-09",
+    "note": "503 sends the circuit breaker's fallback, schedulerFallback() in scheduler.js: { success: false, error, fallback: true } (SchedulerUnavailable). 200 checked by docs:live."
   },
   "POST /api/jukebox/save": {
     "fingerprint": "cbed67d37fd0",
     "reviewed": "2026-12-09",
     "note": "200 spreads JukeboxService.saveTrack(), read: its only return is { status: 'saving', filename }; it throws (500) when the file already exists."
+  },
+  "POST /api/scheduler/calibrate-ridge": {
+    "fingerprint": "ef993796961d",
+    "reviewed": "2026-12-09",
+    "note": "503 sends the circuit breaker's fallback, schedulerFallback() in scheduler.js: { success: false, error, fallback: true } (SchedulerUnavailable)."
+  },
+  "POST /api/scheduler/wake-up": {
+    "fingerprint": "775680c87c49",
+    "reviewed": "2026-12-09",
+    "note": "req.body also goes to validateWakeUpSound(), which destructures wake_mode, mp3_track, snooze_minutes, radio_station and pandora_station, and to applyWakeUpSound(), which copies those same five keys: exactly the WakeUpSound schema."
+  },
+  "PUT /api/scheduler/scenes": {
+    "fingerprint": "bef5a2fa463c",
+    "reviewed": "2026-12-09",
+    "note": "503 sends the circuit breaker's fallback, schedulerFallback() in scheduler.js: { success: false, error, fallback: true } (SchedulerUnavailable)."
+  },
+  "PUT /api/scheduler/solar-shades": {
+    "fingerprint": "cc48b059c0dc",
+    "reviewed": "2026-12-09",
+    "note": "503 sends the circuit breaker's fallback, schedulerFallback() in scheduler.js: { success: false, error, fallback: true } (SchedulerUnavailable)."
+  },
+  "PUT /api/scheduler/wake-up": {
+    "fingerprint": "1b789b262115",
+    "reviewed": "2026-12-09",
+    "note": "req.body also goes to validateWakeUpSound(), which destructures wake_mode, mp3_track, snooze_minutes, radio_station and pandora_station, and to applyWakeUpSound(), which copies those same five keys: exactly the WakeUpSound schema."
   }
 }

@@ -143,6 +143,26 @@ const PLAN = {
       { path: '/api/jukebox/library/zz-no-such-track.mp3/file', expect: 404 },
     ],
   },
+
+  // ---- Scheduler ----
+  'GET /api/scheduler/status': { calls: [{}] },
+  'GET /api/scheduler/wake-up/status': { calls: [{}] },
+  'GET /api/scheduler/schedules': { calls: [{}] },
+  'GET /api/scheduler/config': { calls: [{}] },
+  'GET /api/scheduler/interventions': { calls: [{}, { query: { days: '90' } }] },
+  'GET /api/scheduler/solar-preview': {
+    calls: [{}, { query: { date: '2026-06-21' } }, { query: { date: '2026-12-21', trigger_azimuth_deg: '210', raise_altitude_deg: '4' } }],
+  },
+  // Both ask the bedside Pi over HTTP (GET /api/health, GET /api/wakeup/options): read-only.
+  'GET /api/scheduler/alarm-device/status': { calls: [{}] },
+  'GET /api/scheduler/alarm-device/wakeup-options': { calls: [{}] },
+  'GET /api/scheduler/guest-alarm/{room}/status': {
+    calls: [
+      { path: '/api/scheduler/guest-alarm/guestroom1/status' },
+      { path: '/api/scheduler/guest-alarm/guestroom2/status' },
+      { path: '/api/scheduler/guest-alarm/no-such-room/status', expect: 400 },
+    ],
+  },
 };
 
 async function firstTrack(get) {

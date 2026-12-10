@@ -645,17 +645,44 @@
     "/api/scheduler/status": {
       "get": {
         "tags": ["Scheduler"],
-        "summary": "Get scheduler status",
-        "description": "Get scheduler health status and next scene times",
+        "summary": "Scheduler status",
+        "description": "The scheduler's health and the next scene times.",
         "responses": {
           "200": {
-            "description": "Scheduler status"
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["status", "message", "metrics", "nextSceneTimes", "wakeUpEnabled", "nextWakeUpTime", "lastWakeUpTriggered", "homeAwayStatus"],
+                      "properties": {
+                        "status": { "type": "string", "enum": ["ok", "initializing"] },
+                        "message": { "type": "string", "description": "The last scheduler error, or the next scene" },
+                        "metrics": { "$ref": "#/components/schemas/SchedulerMetrics" },
+                        "nextSceneTimes": { "$ref": "#/components/schemas/NextSceneTimes" },
+                        "wakeUpEnabled": { "type": "boolean" },
+                        "nextWakeUpTime": { "type": "string", "nullable": true, "description": "Local time like `6:30 AM`; null when the alarm is off", "example": "6:30 AM" },
+                        "lastWakeUpTriggered": { "type": "string", "nullable": true, "description": "When the alarm last went off, formatted for display; null if never" },
+                        "homeAwayStatus": { "type": "string", "description": "`home` or `away`, counting away periods" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "500": {
-            "description": "Failed to get status"
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           },
           "503": {
-            "description": "Scheduler service unavailable"
+            "description": "The scheduler's circuit breaker is open after repeated failures",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SchedulerUnavailable" } } }
           }
         }
       }
@@ -663,72 +690,163 @@
     "/api/scheduler/wake-up": {
       "post": {
         "tags": ["Scheduler"],
-        "summary": "Set wake-up time",
-        "description": "Set wake-up alarm time and reschedule",
+        "summary": "Set the wake-up alarm",
+        "description": "Turns the wake-up alarm on at `time` and reschedules it. The optional alarm-sound fields (see PUT) are saved when present and left unchanged when absent.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "time": {
-                    "type": "string",
-                    "pattern": "^\\d{2}:\\d{2}$",
-                    "example": "07:00"
-                  }
-                },
-                "required": ["time"]
+                "allOf": [
+                  {
+                    "type": "object",
+                    "required": ["time"],
+                    "properties": {
+                      "time": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "description": "24-hour local time", "example": "06:30" }
+                    }
+                  },
+                  { "$ref": "#/components/schemas/WakeUpSound" }
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Wake-up time set"
+            "description": "Alarm set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["time", "enabled", "nextWakeUpTime"],
+                      "properties": {
+                        "time": { "type": "string", "example": "06:30" },
+                        "enabled": { "type": "boolean", "description": "Always true" },
+                        "nextWakeUpTime": { "type": "string", "nullable": true, "example": "6:30 AM" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid time format"
+            "description": "`time` isn't HH:MM, or an alarm-sound field is invalid",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       },
       "delete": {
         "tags": ["Scheduler"],
-        "summary": "Disable wake-up alarm",
-        "description": "Disable the wake-up alarm",
+        "summary": "Turn the wake-up alarm off",
+        "description": "Turns the alarm off and removes its schedule. The time and sound settings are kept.",
         "responses": {
           "200": {
-            "description": "Wake-up alarm disabled"
+            "description": "Alarm off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["enabled", "nextWakeUpTime"],
+                      "properties": {
+                        "enabled": { "type": "boolean", "description": "Always false" },
+                        "nextWakeUpTime": { "type": "string", "nullable": true, "description": "Always null" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       },
       "put": {
         "tags": ["Scheduler"],
-        "summary": "Update wake-up settings",
-        "description": "Update wake-up time and good morning delay",
+        "summary": "Change wake-up settings",
+        "description": "Saves the fields sent; absent ones are left unchanged. Sending `time` also turns the alarm on and reschedules it. Changing only alarm-sound fields re-pushes the current alarm to the bedside Pi (a `schedule_set` with a new `scheduledAt` and the same `nextAlarm`). `shades_only` is never sent to the Pi: Monty runs its wake-up scenes, and its pushes to the Pi say `schedule_cleared`.\n\nStation ids aren't checked against a list here, because the Pi owns its station lists. They must be JSON strings: Pandora ids are 17–18 digits, more than a JavaScript number holds exactly, so a numeric `pandora_station` is rejected rather than rounded to a different station.",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "time": {
-                    "type": "string",
-                    "pattern": "^\\d{2}:\\d{2}$"
+                "allOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "time": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "description": "24-hour local time", "example": "06:30" },
+                      "good_morning_delay_minutes": { "type": "number", "minimum": 5, "maximum": 60, "description": "Minutes between the alarm and the Good Morning scene" }
+                    }
                   },
-                  "good_morning_delay_minutes": {
-                    "type": "integer",
-                    "minimum": 5,
-                    "maximum": 60
-                  }
-                }
+                  { "$ref": "#/components/schemas/WakeUpSound" }
+                ]
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Wake-up settings updated"
+            "description": "Settings saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["nextWakeUpTime"],
+                      "properties": {
+                        "enabled": { "type": "boolean" },
+                        "time": { "type": "string", "nullable": true },
+                        "good_morning_delay_minutes": { "type": "number", "description": "Absent if it has never been set" },
+                        "nextWakeUpTime": { "type": "string", "nullable": true, "example": "6:30 AM" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid `time`, delay, `wake_mode`, `snooze_minutes` or station",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -736,11 +854,198 @@
     "/api/scheduler/wake-up/status": {
       "get": {
         "tags": ["Scheduler"],
-        "summary": "Get wake-up alarm status",
-        "description": "Get detailed wake-up alarm configuration and next trigger time",
+        "summary": "Wake-up alarm status",
+        "description": "The alarm's settings, when it next goes off, and the server's clock. Empty sound settings (`\"\"`) mean the Pi's own choice.",
         "responses": {
           "200": {
-            "description": "Wake-up alarm status"
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["nextWakeUpTime", "nextWakeUpDateTime", "lastTriggered_formatted", "goodMorningDelayMinutes", "wakeMode", "mp3Track", "snoozeMinutes", "radioStation", "pandoraStation", "alarmDeviceEnabled", "currentTime", "currentDate", "timezone"],
+                      "properties": {
+                        "enabled": { "type": "boolean" },
+                        "time": { "type": "string", "nullable": true, "description": "24-hour local time", "example": "06:30" },
+                        "nextWakeUpTime": { "type": "string", "nullable": true, "description": "Null when the alarm is off", "example": "6:30 AM" },
+                        "nextWakeUpDateTime": { "type": "string", "nullable": true, "description": "Null when the alarm is off", "example": "Thu, Dec 10, 6:30 AM" },
+                        "lastTriggered": { "type": "string", "nullable": true, "description": "When the alarm last went off, as saved" },
+                        "lastTriggered_formatted": { "type": "string", "nullable": true, "description": "The same, formatted for display" },
+                        "goodMorningDelayMinutes": { "type": "number", "description": "15 when not set" },
+                        "wakeMode": { "type": "string", "enum": ["pianobar", "mp3", "fm", "shades_only"], "description": "`pianobar` when not set" },
+                        "mp3Track": { "type": "string" },
+                        "snoozeMinutes": { "type": "integer", "description": "9 when not set" },
+                        "radioStation": { "type": "string" },
+                        "pandoraStation": { "type": "string" },
+                        "alarmDeviceEnabled": { "type": "boolean", "description": "True when pushes to the alarm device are on and its address is set; the frontend shows the alarm-sound controls only then" },
+                        "currentTime": { "type": "string", "description": "The server's time, formatted for display" },
+                        "currentDate": { "type": "string", "example": "Dec 9, 2026" },
+                        "timezone": { "type": "string", "description": "The server's timezone, for display" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/guest-alarm/{room}/status": {
+      "get": {
+        "tags": ["Scheduler"],
+        "summary": "Guest alarm status",
+        "parameters": [
+          { "name": "room", "in": "path", "required": true, "schema": { "type": "string", "enum": ["guestroom1", "guestroom2"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["room", "label", "emoji", "enabled", "time", "nextAlarmDateTime", "lastTriggered", "scene"],
+                      "properties": {
+                        "room": { "type": "string", "enum": ["guestroom1", "guestroom2"] },
+                        "label": { "type": "string", "example": "Guestroom 1" },
+                        "emoji": { "type": "string" },
+                        "enabled": { "type": "boolean" },
+                        "time": { "type": "string", "nullable": true, "example": "07:30" },
+                        "nextAlarmDateTime": { "type": "string", "nullable": true, "description": "Null when off", "example": "Thu, Dec 10, 7:30 AM" },
+                        "lastTriggered": { "type": "string", "format": "date-time", "nullable": true },
+                        "scene": { "type": "string", "enum": ["guest1_wakeup", "guest2_wakeup"], "description": "The scene the alarm runs" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown room",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/guest-alarm/{room}": {
+      "post": {
+        "tags": ["Scheduler"],
+        "summary": "Set a guest alarm",
+        "description": "Every day at `time`, runs the room's wake-up scene. The timer lives in the backend's memory and isn't restored when the backend restarts: the alarm still shows as on, but it won't go off until it is set again.",
+        "parameters": [
+          { "name": "room", "in": "path", "required": true, "schema": { "type": "string", "enum": ["guestroom1", "guestroom2"] } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["time"],
+                "properties": {
+                  "time": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "description": "24-hour local time", "example": "07:30" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Alarm set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["room", "label", "emoji", "time", "enabled", "scene"],
+                      "properties": {
+                        "room": { "type": "string" },
+                        "label": { "type": "string" },
+                        "emoji": { "type": "string" },
+                        "time": { "type": "string" },
+                        "enabled": { "type": "boolean", "description": "Always true" },
+                        "scene": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown room, or `time` isn't HH:MM",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Scheduler"],
+        "summary": "Turn a guest alarm off",
+        "parameters": [
+          { "name": "room", "in": "path", "required": true, "schema": { "type": "string", "enum": ["guestroom1", "guestroom2"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Alarm off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["room", "label", "emoji", "enabled"],
+                      "properties": {
+                        "room": { "type": "string" },
+                        "label": { "type": "string" },
+                        "emoji": { "type": "string" },
+                        "enabled": { "type": "boolean", "description": "Always false" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown room",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -748,11 +1053,37 @@
     "/api/scheduler/initialize": {
       "post": {
         "tags": ["Scheduler"],
-        "summary": "Initialize scheduler",
-        "description": "Force scheduler service initialization and scheduling",
+        "summary": "Start the scheduler",
+        "description": "Starts the scheduler if it hasn't started; if it has, reschedules the wake-up alarm (when on).",
         "responses": {
           "200": {
-            "description": "Scheduler initialized"
+            "description": "Started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["isInitialized", "scheduledJobs", "wakeUpEnabled", "nextWakeUpTime"],
+                      "properties": {
+                        "isInitialized": { "type": "boolean" },
+                        "scheduledJobs": { "type": "integer", "description": "How many timed jobs are scheduled" },
+                        "wakeUpEnabled": { "type": "boolean" },
+                        "nextWakeUpTime": { "type": "string", "nullable": true, "example": "6:30 AM" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The scheduler couldn't start",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -760,31 +1091,50 @@
     "/api/scheduler/trigger": {
       "post": {
         "tags": ["Scheduler"],
-        "summary": "Manually trigger scene",
-        "description": "Execute a scene manually",
+        "summary": "Run a scene now",
+        "description": "Runs a scene the way the schedule does, including its music settings. Nothing runs while the house is set to away.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["scene_name"],
                 "properties": {
-                  "scene_name": {
-                    "type": "string",
-                    "enum": ["good_afternoon", "good_evening", "good_night", "rise_n_shine", "good_morning"]
-                  }
-                },
-                "required": ["scene_name"]
+                  "scene_name": { "type": "string", "description": "A ShadeCommander scene name; not checked against a list here", "example": "good_evening" }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Scene executed successfully"
+            "description": "The scene ran",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/SceneRunResult" }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Scene execution failed"
+            "description": "`scene_name` is missing, or the scene failed (including when the house is away)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -792,11 +1142,53 @@
     "/api/scheduler/schedules": {
       "get": {
         "tags": ["Scheduler"],
-        "summary": "Get active schedules",
-        "description": "Get all active scheduled jobs and next scene times",
+        "summary": "Scheduled jobs",
+        "description": "The names of the timed jobs the scheduler holds, and the next scene times.",
         "responses": {
           "200": {
-            "description": "Active schedules"
+            "description": "Schedules",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["scheduledJobs", "nextSceneTimes", "wakeUpEnabled", "nextWakeUpTime", "homeAwayStatus"],
+                      "properties": {
+                        "scheduledJobs": {
+                          "type": "object",
+                          "description": "Keyed by job name",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": ["name", "active", "nextRunAt"],
+                            "properties": {
+                              "name": { "type": "string", "example": "midnight_recalc" },
+                              "active": { "type": "boolean", "description": "Always true" },
+                              "nextRunAt": { "type": "string", "description": "Always `Scheduled`: the next run time isn't available", "example": "Scheduled" }
+                            }
+                          }
+                        },
+                        "nextSceneTimes": { "$ref": "#/components/schemas/NextSceneTimes" },
+                        "wakeUpEnabled": { "type": "boolean" },
+                        "nextWakeUpTime": { "type": "string", "nullable": true, "example": "6:30 AM" },
+                        "homeAwayStatus": { "type": "string", "description": "`home` or `away`" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -804,162 +1196,67 @@
     "/api/scheduler/config": {
       "get": {
         "tags": ["Scheduler"],
-        "summary": "Get scheduler configuration",
-        "description": "Get complete scheduler configuration including scene timings, music settings, wake-up settings, and skip solar status",
+        "summary": "Scheduler settings",
+        "description": "Scene timing, wake-up, music and solar-shade settings, today's skip-solar flag, and the next scene times. Missing settings are filled with their defaults.",
         "responses": {
           "200": {
-            "description": "Scheduler configuration",
+            "description": "Settings",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["success", "data"],
                   "properties": {
                     "success": { "type": "boolean" },
                     "data": {
                       "type": "object",
+                      "required": ["scenes", "wake_up", "music", "solar_shades", "nextSceneTimes", "serviceHealth"],
                       "properties": {
                         "scenes": {
                           "type": "object",
+                          "required": ["good_afternoon_time", "good_evening_offset_minutes", "good_night_offset_minutes", "skip_solar_today"],
                           "properties": {
-                            "good_afternoon_time": { "type": "string", "example": "12:45" },
-                            "good_evening_offset_minutes": { "type": "integer", "example": 30 },
-                            "good_night_offset_minutes": { "type": "integer", "example": 0 },
-                            "skip_solar_today": { "type": "boolean", "description": "Whether solar shades are being skipped for Good Afternoon today" }
+                            "good_afternoon_time": { "type": "string", "description": "24-hour local time; `14:30` when not set", "example": "14:30" },
+                            "good_evening_offset_minutes": { "type": "number", "description": "Minutes before sunset; 60 when not set" },
+                            "good_night_offset_minutes": { "type": "number", "description": "Minutes added to the computed Good Night time; 0 when not set" },
+                            "skip_solar_today": { "type": "boolean", "description": "See PUT /api/scheduler/skip-solar" }
                           }
                         },
-                        "wake_up": { "type": "object" },
-                        "music": { "type": "object" },
-                        "nextSceneTimes": { "type": "object" },
+                        "wake_up": {
+                          "type": "object",
+                          "required": ["enabled", "time", "good_morning_delay_minutes", "wake_mode", "mp3_track", "snooze_minutes", "radio_station", "pandora_station"],
+                          "properties": {
+                            "enabled": { "type": "boolean" },
+                            "time": { "type": "string", "description": "24-hour local time; empty when not set" },
+                            "good_morning_delay_minutes": { "type": "number" },
+                            "last_triggered": { "type": "string", "nullable": true, "description": "When the alarm last went off; absent if never saved" },
+                            "wake_mode": { "type": "string", "enum": ["pianobar", "mp3", "fm", "shades_only"] },
+                            "mp3_track": { "type": "string" },
+                            "snooze_minutes": { "type": "integer" },
+                            "radio_station": { "type": "string" },
+                            "pandora_station": { "type": "string" }
+                          }
+                        },
+                        "music": {
+                          "type": "object",
+                          "description": "Which scenes start music",
+                          "required": ["enabled_for_morning", "enabled_for_evening", "enabled_for_afternoon", "enabled_for_night"],
+                          "properties": {
+                            "enabled_for_morning": { "type": "boolean" },
+                            "enabled_for_evening": { "type": "boolean" },
+                            "enabled_for_afternoon": { "type": "boolean" },
+                            "enabled_for_night": { "type": "boolean" }
+                          }
+                        },
+                        "solar_shades": { "allOf": [{ "$ref": "#/components/schemas/SolarShadesConfig" }], "nullable": true, "description": "Null when sun tracking has never been set up" },
+                        "nextSceneTimes": { "$ref": "#/components/schemas/NextSceneTimes" },
                         "serviceHealth": {
                           "type": "object",
+                          "required": ["status", "message"],
                           "properties": {
-                            "status": { "type": "string" },
-                            "message": { "type": "string", "description": "Includes next scheduled scene" }
+                            "status": { "type": "string", "enum": ["ok", "initializing"] },
+                            "message": { "type": "string" }
                           }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/scheduler/scenes": {
-      "put": {
-        "tags": ["Scheduler"],
-        "summary": "Update scene timing settings",
-        "description": "Update scene timing configuration (good afternoon time, evening/night offsets)",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "good_afternoon_time": {
-                    "type": "string",
-                    "pattern": "^\\d{2}:\\d{2}$"
-                  },
-                  "good_evening_offset_minutes": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 180
-                  },
-                  "good_night_offset_minutes": {
-                    "type": "integer",
-                    "minimum": -120,
-                    "maximum": 60
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Scene timings updated"
-          }
-        }
-      }
-    },
-    "/api/scheduler/music": {
-      "put": {
-        "tags": ["Scheduler"],
-        "summary": "Update music integration settings",
-        "description": "Configure music playback for different scenes",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "enabled_for_morning": {
-                    "type": "boolean"
-                  },
-                  "enabled_for_evening": {
-                    "type": "boolean"
-                  },
-                  "enabled_for_afternoon": {
-                    "type": "boolean"
-                  },
-                  "enabled_for_night": {
-                    "type": "boolean"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Music settings updated"
-          }
-        }
-      }
-    },
-    "/api/scheduler/skip-solar": {
-      "put": {
-        "tags": ["Scheduler"],
-        "summary": "Skip solar shades for today",
-        "description": "Toggle whether solar shade commands should be skipped for the Good Afternoon scene today. Useful for cloudy, rainy, or overcast days when lowering solar shades is unnecessary. The flag resets automatically at midnight. Note: When enabled, the Good Afternoon scene still triggers (including music if configured), but the ShadeCommander shade commands are skipped.",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["skip_solar_today"],
-                "properties": {
-                  "skip_solar_today": {
-                    "type": "boolean",
-                    "description": "Whether to skip solar shade commands for Good Afternoon today"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Skip solar setting updated",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "success": {
-                      "type": "boolean"
-                    },
-                    "message": {
-                      "type": "string"
-                    },
-                    "data": {
-                      "type": "object",
-                      "properties": {
-                        "skip_solar_today": {
-                          "type": "boolean"
                         }
                       }
                     }
@@ -969,7 +1266,471 @@
             }
           },
           "500": {
-            "description": "Failed to update skip solar setting"
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler's circuit breaker is open after repeated failures",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SchedulerUnavailable" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/scenes": {
+      "put": {
+        "tags": ["Scheduler"],
+        "summary": "Change scene times",
+        "description": "Saves the fields sent and reschedules the scenes. If rescheduling fails, the settings are still saved.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "good_afternoon_time": { "type": "string", "pattern": "^\\d{2}:\\d{2}$", "description": "24-hour local time", "example": "14:30" },
+                  "good_evening_offset_minutes": { "type": "number", "minimum": 0, "maximum": 180, "description": "Minutes before sunset" },
+                  "good_night_offset_minutes": { "type": "number", "minimum": -120, "maximum": 180, "description": "Minutes added to the computed Good Night time" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["good_afternoon_time", "good_evening_offset_minutes", "good_night_offset_minutes"],
+                      "properties": {
+                        "good_afternoon_time": { "type": "string" },
+                        "good_evening_offset_minutes": { "type": "number", "description": "Minutes before sunset" },
+                        "good_night_offset_minutes": { "type": "number" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value is out of range or not HH:MM",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler's circuit breaker is open after repeated failures",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SchedulerUnavailable" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/solar-shades": {
+      "put": {
+        "tags": ["Scheduler"],
+        "summary": "Change sun-tracking settings",
+        "description": "Saves the solar-shade settings sent, then reschedules the scenes. `horizon_profile` replaces the whole profile and keeps only each point's `azimuth`, `altitude` and `calibratedFrom` (default `gone`): `observedAt` and `guess` are dropped. `delete_observed_at` removes the one point recorded at that time.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled": { "type": "boolean" },
+                  "trigger_azimuth_deg": { "type": "number", "minimum": 0, "maximum": 360, "description": "Sun bearing that lowers the solar shades" },
+                  "raise_altitude_deg": { "type": "number", "minimum": 0, "maximum": 30 },
+                  "raise_lead_minutes": { "type": "number", "minimum": 0, "maximum": 30 },
+                  "default_ridge_altitude_deg": { "type": "number", "minimum": -5, "maximum": 90, "description": "Ridge height used where the profile has no readings" },
+                  "horizon_profile": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["azimuth", "altitude"],
+                      "properties": {
+                        "azimuth": { "type": "number" },
+                        "altitude": { "type": "number" },
+                        "calibratedFrom": { "type": "string", "default": "gone" }
+                      }
+                    }
+                  },
+                  "delete_observed_at": { "type": "string", "description": "`observedAt` of the point to delete" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/SolarShadesConfig" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A value has the wrong type or is out of range",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler's circuit breaker is open after repeated failures",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SchedulerUnavailable" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/calibrate-ridge": {
+      "post": {
+        "tags": ["Scheduler"],
+        "summary": "Record a ridge observation",
+        "description": "Records the moment the sun was seen vanishing behind the ridge (`gone`) or still above it (`still_up`). The server works out the sun's azimuth and altitude at that moment and saves them as a horizon point, one per calendar day: a new reading replaces that day's. A guessed time never replaces a watched one (409). Also updates `data/ridge_observations.csv` and reschedules the scenes.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["state"],
+                "properties": {
+                  "state": { "type": "string", "enum": ["gone", "still_up"] },
+                  "timestamp": { "type": "string", "format": "date-time", "description": "When it was seen; now when absent" },
+                  "guess": { "type": "boolean", "description": "The time is remembered or estimated, not watched live" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Recorded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["recorded", "profile", "check"],
+                      "properties": {
+                        "recorded": { "$ref": "#/components/schemas/HorizonPoint" },
+                        "profile": { "type": "array", "description": "The whole profile after the change, by azimuth", "items": { "$ref": "#/components/schemas/HorizonPoint" } },
+                        "check": {
+                          "type": "object",
+                          "nullable": true,
+                          "description": "For `gone` readings: how this one compares with what the profile predicted before it. Null for `still_up`.",
+                          "required": ["spot", "ignored", "predictedGone", "deltaMin"],
+                          "properties": {
+                            "spot": {
+                              "type": "object",
+                              "nullable": true,
+                              "description": "The existing reading within 0.3° that the ridge calculation uses at this spot; null if none",
+                              "properties": {
+                                "observedAt": { "type": "string", "format": "date-time" },
+                                "guess": { "type": "boolean" }
+                              }
+                            },
+                            "ignored": { "type": "boolean", "description": "True when this is a guess and the spot already has a watched reading, so this one won't count" },
+                            "predictedGone": { "type": "string", "format": "date-time", "nullable": true, "description": "Null outside the mapped stretch of ridge" },
+                            "deltaMin": { "type": "number", "nullable": true, "description": "Minutes between this reading and the prediction, to one decimal place; positive = later" }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`state` isn't `gone` or `still_up`, or `timestamp` isn't a date",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "409": {
+            "description": "A guess for a day that already has a watched reading",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler's circuit breaker is open after repeated failures",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SchedulerUnavailable" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/solar-preview": {
+      "get": {
+        "tags": ["Scheduler"],
+        "summary": "Preview sun tracking for a day",
+        "description": "Read-only, for the calibration graph: the sun's path from 11:00 to 21:00 and the lower and raise times the settings give. The query overrides preview unsaved slider values.",
+        "parameters": [
+          { "name": "date", "in": "query", "description": "YYYY-MM-DD; today when absent or malformed", "schema": { "type": "string" }, "example": "2026-12-21" },
+          { "name": "trigger_azimuth_deg", "in": "query", "description": "Preview this lower bearing instead of the saved one", "schema": { "type": "number" } },
+          { "name": "raise_altitude_deg", "in": "query", "description": "Preview this raise altitude instead of the saved one", "schema": { "type": "number" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Preview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["date", "lowerTime", "raiseTime", "lowerLabel", "raiseLabel", "trigger_azimuth_deg", "raise_altitude_deg", "raise_lead_minutes", "golden_hour_min_azimuth_deg", "profile", "track"],
+                      "properties": {
+                        "date": { "type": "string", "example": "2026-12-21" },
+                        "lowerTime": { "type": "string", "format": "date-time", "nullable": true, "description": "Null when the shades wouldn't lower that day" },
+                        "raiseTime": { "type": "string", "format": "date-time", "nullable": true },
+                        "lowerLabel": { "type": "string", "nullable": true, "example": "1:52 PM" },
+                        "raiseLabel": { "type": "string", "nullable": true, "example": "3:40 PM" },
+                        "trigger_azimuth_deg": { "type": "number" },
+                        "raise_altitude_deg": { "type": "number" },
+                        "raise_lead_minutes": { "type": "number" },
+                        "golden_hour_min_azimuth_deg": { "type": "number" },
+                        "profile": {
+                          "type": "array",
+                          "description": "The saved horizon profile",
+                          "items": {
+                            "allOf": [
+                              { "$ref": "#/components/schemas/HorizonPoint" },
+                              { "type": "object", "required": ["pairDate"], "properties": { "pairDate": { "type": "string", "nullable": true, "description": "The other date in the year the sun crosses the same ridge spot (YYYY-MM-DD); null without `observedAt`" } } }
+                            ]
+                          }
+                        },
+                        "track": {
+                          "type": "array",
+                          "description": "Every 2 minutes from 11:00 to 21:00",
+                          "items": {
+                            "type": "object",
+                            "required": ["minute", "altitude", "azimuth"],
+                            "properties": {
+                              "minute": { "type": "integer", "description": "Minutes after local midnight" },
+                              "altitude": { "type": "number", "description": "Degrees" },
+                              "azimuth": { "type": "number", "description": "Degrees" }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/music": {
+      "put": {
+        "tags": ["Scheduler"],
+        "summary": "Choose which scenes start music",
+        "description": "Saves the fields sent; each is turned into true or false.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "enabled_for_morning": { "type": "boolean" },
+                  "enabled_for_evening": { "type": "boolean" },
+                  "enabled_for_afternoon": { "type": "boolean" },
+                  "enabled_for_night": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "enabled_for_morning": { "type": "boolean" },
+                        "enabled_for_evening": { "type": "boolean" },
+                        "enabled_for_afternoon": { "type": "boolean" },
+                        "enabled_for_night": { "type": "boolean" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/skip-solar": {
+      "put": {
+        "tags": ["Scheduler"],
+        "summary": "Hold the solar shades up today",
+        "description": "For a grey day. While set, Good Afternoon still runs (its music and gong too) but leaves the solar shades up, raising only the east-facing Pantry solar; the weather check keeps watching and lowers them if it turns sunny. The flag is kept in memory and clears at midnight.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "skip_solar_today": { "type": "boolean", "description": "Absent counts as false" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["skip_solar_today"],
+                      "properties": {
+                        "skip_solar_today": { "type": "boolean" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/interventions": {
+      "get": {
+        "tags": ["Scheduler"],
+        "summary": "Weather interventions",
+        "description": "Today's state of the overcast check, which holds the solar shades up on grey afternoons and reverses that if it clears, plus its recent decisions, newest first.",
+        "parameters": [
+          { "name": "days", "in": "query", "description": "How many days of history; 1–90", "schema": { "type": "integer", "default": 7, "minimum": 1, "maximum": 90 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "State and history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["enabled", "today", "history"],
+                      "properties": {
+                        "enabled": { "type": "boolean" },
+                        "today": {
+                          "type": "object",
+                          "required": ["date", "state", "reversed", "clearingStreak", "cloudingStreak"],
+                          "properties": {
+                            "date": { "type": "string", "example": "2026-12-09" },
+                            "state": { "type": "string", "enum": ["PENDING", "HELD_UP", "LOWERED", "RAISED_EARLY"] },
+                            "reversed": { "type": "boolean", "description": "Today's decision has already been reversed once" },
+                            "clearingStreak": { "type": "integer", "description": "15-minute checks in a row that saw clearing" },
+                            "cloudingStreak": { "type": "integer", "description": "15-minute checks in a row that saw clouding" }
+                          }
+                        },
+                        "history": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "required": ["timestamp", "action", "message", "hours"],
+                            "properties": {
+                              "timestamp": { "type": "string", "format": "date-time" },
+                              "action": { "type": "string", "enum": ["held_up", "held_up_manual", "lowered_as_normal", "lowered_reversal", "raised_reversal"] },
+                              "message": { "type": "string" },
+                              "hours": {
+                                "type": "array",
+                                "description": "The forecast hours the decision was based on",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "time": { "type": "string" },
+                                    "clouds": { "type": "integer", "description": "Cloud cover, %" },
+                                    "weather": { "type": "string" },
+                                    "uvi": { "type": "number" }
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -978,24 +1739,47 @@
       "post": {
         "tags": ["Scheduler"],
         "summary": "Test a scene",
-        "description": "Manually execute a scene for testing",
+        "description": "Runs one of the daily scenes now. Answers 200 even when the scene fails: check `success`.",
         "parameters": [
-          {
-            "name": "sceneName",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "enum": ["good_afternoon", "good_evening", "good_night", "rise_n_shine", "good_morning"]
-            }
-          }
+          { "name": "sceneName", "in": "path", "required": true, "schema": { "type": "string", "enum": ["good_afternoon", "good_evening", "good_night", "rise_n_shine", "good_morning"] } }
         ],
         "responses": {
           "200": {
-            "description": "Scene executed"
+            "description": "The scene was run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "description": "Whether the scene succeeded" },
+                    "message": { "type": "string" },
+                    "data": {
+                      "type": "object",
+                      "required": ["sceneName", "executed", "timestamp", "details"],
+                      "properties": {
+                        "sceneName": { "type": "string" },
+                        "executed": { "type": "boolean", "description": "Same as `success`" },
+                        "timestamp": { "type": "string", "format": "date-time" },
+                        "details": { "$ref": "#/components/schemas/SceneRunResult" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid scene name"
+            "description": "Not one of the five daily scenes",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -1003,11 +1787,149 @@
     "/api/scheduler/alarm-device/status": {
       "get": {
         "tags": ["Scheduler"],
-        "summary": "Get alarm device status",
-        "description": "Get connectivity status of external alarm device",
+        "summary": "Bedside alarm device status",
+        "description": "Pings the alarm device and returns its settings, the ping result and the last push. Without the alarm service, `data` is only `{ error }`.",
         "responses": {
           "200": {
-            "description": "Alarm device status"
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "config": { "$ref": "#/components/schemas/AlarmDeviceConfig" },
+                        "connectivity": { "$ref": "#/components/schemas/AlarmDevicePing" },
+                        "lastNotificationStatus": {
+                          "type": "object",
+                          "nullable": true,
+                          "description": "The last push to the device since the backend started; null if none",
+                          "required": ["success", "timestamp"],
+                          "properties": {
+                            "success": { "type": "boolean" },
+                            "timestamp": { "type": "string", "format": "date-time" },
+                            "message": { "type": "string" },
+                            "error": { "type": "string", "enum": ["DEVICE_OFFLINE", "TIMEOUT"] }
+                          }
+                        },
+                        "error": { "type": "string", "description": "Only when the alarm service isn't available" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/scheduler/alarm-device/wakeup-options": {
+      "get": {
+        "tags": ["Scheduler"],
+        "summary": "What the alarm device can play",
+        "description": "Relays the Pi's `GET /api/wakeup/options`, so the frontend never needs the Pi's address. When the Pi is unreachable, not configured, or too old to have the endpoint, `data` is `{ available: false, reason }`; otherwise it is the Pi's answer with `available: true` added. A mode the Pi can't play has `available: false` and a `reason`.",
+        "responses": {
+          "200": {
+            "description": "Options, or `available: false` with a reason",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "data": {
+                      "type": "object",
+                      "required": ["available"],
+                      "properties": {
+                        "available": { "type": "boolean" },
+                        "reason": { "type": "string", "description": "Why the options aren't available", "example": "Pi unreachable" },
+                        "modes": {
+                          "type": "object",
+                          "description": "Keyed by wake mode (`pianobar`, `mp3`, `fm`)",
+                          "additionalProperties": {
+                            "type": "object",
+                            "required": ["available", "label"],
+                            "properties": {
+                              "available": { "type": "boolean" },
+                              "label": { "type": "string", "example": "Pandora" },
+                              "reason": { "type": "string" }
+                            }
+                          }
+                        },
+                        "mp3Tracks": { "type": "array", "description": "MP3 files on the Pi", "items": { "type": "string", "example": "Alarm.mp3" } },
+                        "radioStations": {
+                          "type": "array",
+                          "description": "In the Pi's order; played when `wake_mode` is `fm`",
+                          "items": {
+                            "type": "object",
+                            "required": ["id", "name"],
+                            "properties": {
+                              "id": { "type": "string", "example": "station-1" },
+                              "name": { "type": "string", "example": "Station One" },
+                              "frequency": { "type": "string", "example": "101.1" },
+                              "group": { "type": "string", "description": "Heading the station is listed under", "example": "Local" },
+                              "via": { "type": "string", "enum": ["internet", "fm"], "description": "`internet` = a stream; `fm` = the Pi's tuner" }
+                            }
+                          }
+                        },
+                        "pandoraStations": {
+                          "type": "array",
+                          "description": "In the Pi's order; played when `wake_mode` is `pianobar`",
+                          "items": {
+                            "type": "object",
+                            "required": ["id", "name"],
+                            "properties": {
+                              "id": { "type": "string", "description": "17–18 digits, as a string", "example": "100000000000000001" },
+                              "name": { "type": "string", "example": "Morning Radio" }
+                            }
+                          }
+                        },
+                        "defaults": {
+                          "type": "object",
+                          "description": "What the Pi plays when Monty's setting is empty",
+                          "properties": {
+                            "wakeMode": { "type": "string" },
+                            "mp3Track": { "type": "string" },
+                            "snoozeMinutes": { "type": "integer" },
+                            "radioStation": { "type": "string" },
+                            "pandoraStation": { "type": "string" }
+                          }
+                        },
+                        "snoozeMinutes": {
+                          "type": "object",
+                          "properties": {
+                            "min": { "type": "integer" },
+                            "max": { "type": "integer" }
+                          }
+                        },
+                        "fetchesFromMonty": { "type": "boolean", "description": "The Pi downloads a chosen `mp3Track` it doesn't have from Monty (`GET /api/jukebox/library/{filename}/file`). The wake-up modal lists Monty's library only when this is true." }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The alarm service isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -1015,14 +1937,48 @@
     "/api/scheduler/alarm-device/sync": {
       "post": {
         "tags": ["Scheduler"],
-        "summary": "Sync with alarm device",
-        "description": "Manually sync current schedule with alarm device",
+        "summary": "Push the alarm to the device now",
+        "description": "Sends the current alarm to the Pi: `schedule_set` (with `wakeMode`, `mp3Track`, `radioStation`, `pandoraStation`, each null for the Pi's own choice, and `snoozeMinutes`) when the alarm is on, otherwise `schedule_cleared`. `wake_mode: shades_only` also sends `schedule_cleared`. With pushes turned off it succeeds without contacting the Pi.",
         "responses": {
           "200": {
-            "description": "Sync successful"
+            "description": "Pushed (or pushes are off)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AlarmPushResult" }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Sync failed"
+            "description": "The device was offline or timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "error", "details"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "error": { "type": "string" },
+                    "details": { "$ref": "#/components/schemas/AlarmPushResult" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The push failed after its retries",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The scheduler isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -1030,31 +1986,18 @@
     "/api/scheduler/alarm-device/config": {
       "put": {
         "tags": ["Scheduler"],
-        "summary": "Update alarm device config",
-        "description": "Update alarm device notification settings",
+        "summary": "Change alarm-device settings",
+        "description": "Saves the fields sent to `config.json` (`alarm.notifications`).",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
                 "properties": {
-                  "enabled": {
-                    "type": "boolean"
-                  },
-                  "deviceUrl": {
-                    "type": "string",
-                    "format": "uri"
-                  },
-                  "timeout": {
-                    "type": "integer",
-                    "minimum": 1000,
-                    "maximum": 30000
-                  },
-                  "maxRetries": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 10
-                  }
+                  "enabled": { "type": "boolean", "description": "Push alarm changes to the device" },
+                  "deviceUrl": { "type": "string", "description": "Must start with http:// or https://", "example": "http://alarm-pi.local:5000" },
+                  "timeout": { "type": "number", "minimum": 1000, "maximum": 30000, "description": "Milliseconds" },
+                  "maxRetries": { "type": "number", "minimum": 0, "maximum": 10 }
                 }
               }
             }
@@ -1062,10 +2005,32 @@
         },
         "responses": {
           "200": {
-            "description": "Config updated"
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AlarmDeviceConfig" }
+                  }
+                }
+              }
+            }
           },
           "400": {
-            "description": "Invalid configuration"
+            "description": "A value is invalid or out of range",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "503": {
+            "description": "The alarm service isn't available",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -1073,14 +2038,44 @@
     "/api/scheduler/alarm-device/ping": {
       "post": {
         "tags": ["Scheduler"],
-        "summary": "Ping alarm device",
-        "description": "Test alarm device connectivity",
+        "summary": "Ping the alarm device",
+        "description": "Calls the Pi's `/api/health`, with a 3-second timeout.",
         "responses": {
           "200": {
-            "description": "Device reachable"
+            "description": "The device answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "data": { "$ref": "#/components/schemas/AlarmDevicePing" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           },
           "503": {
-            "description": "Device unreachable"
+            "description": "The device didn't answer, pushes are off, or the alarm service isn't available",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string" },
+                    "error": { "type": "string", "description": "The network error code, or that the service isn't available" }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2631,6 +3626,141 @@
           "success": { "type": "boolean" },
           "message": { "type": "string" },
           "queue": { "$ref": "#/components/schemas/JukeboxQueue" }
+        }
+      },
+      "SchedulerUnavailable": {
+        "type": "object",
+        "description": "Sent while the scheduler's circuit breaker is open: after 3 failures it stops trying for 30 seconds",
+        "required": ["success", "error", "fallback"],
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "error": { "type": "string", "example": "Scheduler service temporarily unavailable" },
+          "fallback": { "type": "boolean", "description": "Always true" }
+        }
+      },
+      "NextSceneTimes": {
+        "type": "object",
+        "description": "Today's or tomorrow's scene times, as local times like `2:30 PM`. Empty until the times are first calculated.",
+        "properties": {
+          "good_afternoon": { "type": "string", "nullable": true, "example": "2:30 PM" },
+          "good_evening": { "type": "string", "nullable": true, "example": "4:05 PM" },
+          "good_night": { "type": "string", "nullable": true, "example": "5:10 PM" }
+        }
+      },
+      "SchedulerMetrics": {
+        "type": "object",
+        "required": ["scheduledJobs", "homeAwayStatus", "lastExecutedScene", "nextSceneTimes", "sunsetCacheSize", "wakeUpEnabled", "nextWakeUpTime", "lastWakeUpTriggered"],
+        "properties": {
+          "scheduledJobs": { "type": "integer", "description": "How many timed jobs are scheduled" },
+          "homeAwayStatus": { "type": "string", "description": "`home` or `away`" },
+          "lastExecutedScene": {
+            "type": "object",
+            "nullable": true,
+            "description": "The last scene run since the backend started; null if none",
+            "required": ["name", "timestamp", "success", "message"],
+            "properties": {
+              "name": { "type": "string", "example": "good_evening" },
+              "timestamp": { "type": "string", "format": "date-time" },
+              "success": { "type": "boolean" },
+              "message": { "type": "string" },
+              "skippedShades": { "type": "boolean", "description": "Only when Good Afternoon held the solar shades up" }
+            }
+          },
+          "nextSceneTimes": { "$ref": "#/components/schemas/NextSceneTimes" },
+          "sunsetCacheSize": { "type": "integer" },
+          "wakeUpEnabled": { "type": "boolean" },
+          "nextWakeUpTime": { "type": "string", "nullable": true, "example": "6:30 AM" },
+          "lastWakeUpTriggered": { "type": "string", "nullable": true, "description": "Formatted for display; null if never" }
+        }
+      },
+      "WakeUpSound": {
+        "type": "object",
+        "description": "The bedside alarm's sound settings. Each is optional; an absent field is left unchanged.",
+        "properties": {
+          "wake_mode": { "type": "string", "enum": ["pianobar", "mp3", "fm", "shades_only"], "default": "pianobar", "description": "`shades_only` runs Monty's wake-up scenes with no sound from the Pi" },
+          "mp3_track": { "type": "string", "default": "", "description": "A file name from the Pi's `mp3Tracks`; empty = the Pi's own default" },
+          "snooze_minutes": { "type": "integer", "minimum": 3, "maximum": 15, "default": 9 },
+          "radio_station": { "type": "string", "maxLength": 32, "default": "", "description": "An `id` from the Pi's `radioStations`, played when `wake_mode` is `fm`; empty = the Pi's own station" },
+          "pandora_station": { "type": "string", "maxLength": 32, "default": "", "description": "An `id` from the Pi's `pandoraStations`, played when `wake_mode` is `pianobar`; empty = the Pi's own station. Must be a string." }
+        }
+      },
+      "HorizonPoint": {
+        "type": "object",
+        "description": "One point of the ridge's horizon profile, as seen from the house",
+        "required": ["azimuth", "altitude", "calibratedFrom"],
+        "properties": {
+          "azimuth": { "type": "number", "description": "Degrees, to one decimal place", "example": 240.5 },
+          "altitude": { "type": "number", "description": "Degrees, to one decimal place", "example": 5.0 },
+          "calibratedFrom": { "type": "string", "description": "`gone` or `still_up` for recorded readings", "example": "gone" },
+          "observedAt": { "type": "string", "format": "date-time", "description": "When it was seen; absent on points saved through PUT /api/scheduler/solar-shades" },
+          "guess": { "type": "boolean", "description": "Only present (true) when the time was remembered or estimated" }
+        }
+      },
+      "SolarShadesConfig": {
+        "type": "object",
+        "description": "The sun-tracking settings (the `solar_shades` block of scheduler.json)",
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "lower": {
+            "type": "object",
+            "properties": {
+              "trigger_azimuth_deg": { "type": "number", "description": "Sun bearing that lowers the solar shades" }
+            }
+          },
+          "raise": {
+            "type": "object",
+            "properties": {
+              "raise_altitude_deg": { "type": "number" },
+              "raise_lead_minutes": { "type": "number" },
+              "default_ridge_altitude_deg": { "type": "number", "description": "Ridge height used where the profile has no readings" },
+              "golden_hour_min_azimuth_deg": { "type": "number" },
+              "horizon_profile": { "type": "array", "description": "By azimuth", "items": { "$ref": "#/components/schemas/HorizonPoint" } }
+            }
+          }
+        }
+      },
+      "SceneRunResult": {
+        "type": "object",
+        "description": "The result of running a scene",
+        "required": ["success"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "message": { "type": "string", "description": "Absent when the house is away" },
+          "reason": { "type": "string", "enum": ["away_status"], "description": "Only when nothing ran because the house is away" },
+          "skippedShades": { "type": "boolean", "description": "Only when Good Afternoon held the solar shades up" },
+          "data": { "type": "object", "additionalProperties": true, "description": "ShadeCommander's reply, when it was called and answered" }
+        }
+      },
+      "AlarmDeviceConfig": {
+        "type": "object",
+        "description": "Settings for pushing alarm changes to the bedside Pi",
+        "required": ["enabled", "deviceUrl", "timeout", "maxRetries"],
+        "properties": {
+          "enabled": { "type": "boolean" },
+          "deviceUrl": { "type": "string", "nullable": true, "description": "Null when not set" },
+          "timeout": { "type": "number", "description": "Milliseconds" },
+          "maxRetries": { "type": "number" }
+        }
+      },
+      "AlarmDevicePing": {
+        "type": "object",
+        "required": ["success", "message"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "message": { "type": "string" },
+          "deviceInfo": { "type": "object", "additionalProperties": true, "description": "The Pi's `/api/health` reply, passed through" },
+          "error": { "type": "string", "description": "The network error code, when unreachable" }
+        }
+      },
+      "AlarmPushResult": {
+        "type": "object",
+        "description": "The result of pushing the alarm to the Pi",
+        "required": ["success"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "message": { "type": "string", "example": "Alarm device updated" },
+          "error": { "type": "string", "description": "`DEVICE_OFFLINE`, `TIMEOUT`, or that the alarm service isn't available" },
+          "deviceResponse": { "description": "The Pi's reply, passed through" }
         }
       },
       "ServiceStatus": {
