@@ -186,10 +186,13 @@ const PLAN = {
   },
 
   // ---- Monitoring ----
-  'GET /api/monitoring/status': { skip: 'sends a monitoring_health_check gauge to every metrics provider in use' },
-  'GET /api/monitoring/shadecommander-health': {
-    skip: 'sends metrics to every provider in use, and an event when ShadeCommander is degraded or down; the same check, run by the background monitor, is checked through shadecommander-stats',
-  },
+  // status and shadecommander-health send through the metrics providers in use: status a
+  // monitoring_health_check gauge, shadecommander-health its result (the background monitor sends
+  // the same every 30 s), plus an event when ShadeCommander is degraded or down. Every provider was
+  // off on 2026-12-10 (Datadog's StatsD went to localhost with no agent), so the sends went nowhere.
+  // If one is switched back on and those sends are unwanted, swap each for a { skip: 'why' }.
+  'GET /api/monitoring/status': { calls: [{}] },
+  'GET /api/monitoring/shadecommander-health': { calls: [{ timeoutMs: 15000 }] },
   'GET /api/monitoring/shadecommander-stats': { calls: [{}] },
   'GET /api/monitoring/notifications/status': { calls: [{}] },
   'GET /api/monitoring/metrics-stats': { calls: [{}] },

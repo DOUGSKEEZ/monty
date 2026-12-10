@@ -111,7 +111,9 @@ function readGoveeReadings() {
 // Get temperatures from all sources (weather + Govee sensors)
 router.get('/temperatures', async (req, res) => {
   try {
-    // Outdoor air temperature comes from the weather service (authoritative for outside air).
+    // Outdoor starts as the weather service's reading; a Govee sensor named `outdoor` replaces it
+    // below, so the House Temperatures panel shows the sensor. The pages' big forecast temperature
+    // comes from /api/weather/current instead.
     const weatherResult = await getWeatherService().getCurrentWeather();
     const outdoorTemp = weatherResult?.temperature?.current ?? null;
 

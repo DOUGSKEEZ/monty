@@ -531,8 +531,9 @@ function WeatherPage() {
     return <WeatherMap />;
   };
 
-  // Rooms shown in the House Temperatures grid. Outdoor temp comes from the
-  // weather service; the rest (and all humidity) come from Govee BLE sensors.
+  // Rooms shown in the House Temperatures grid. All come from Govee BLE sensors,
+  // Outdoor included (the weather service's reading is only a fallback when there's
+  // no outdoor sensor). The forecast temperature at the top comes from the weather service.
   const HOUSE_ROOMS = [
     { key: 'outdoor', label: 'Outdoor', source: 'Govee Sensor', accent: true },
     { key: 'mainFloor', label: 'Main Floor', source: 'Govee Sensor' },
