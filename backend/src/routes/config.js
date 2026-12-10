@@ -3,6 +3,18 @@ const router = express.Router();
 const configManager = require('../utils/config');
 const logger = require('../utils/logger').getModuleLogger('config-routes');
 
+// Never send a password over the API. The camera battery route reads its
+// password from configManager directly, so no HTTP caller needs it.
+// Returns a copy: the stored config is never changed.
+function hideSecrets(value, key = '') {
+  if (key === 'password' && value !== null && value !== undefined) return '[hidden]';
+  if (Array.isArray(value)) return value.map(v => hideSecrets(v));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, hideSecrets(v, k)]));
+  }
+  return value;
+}
+
 // Get all configuration
 router.get('/', (req, res) => {
   try {
@@ -17,7 +29,7 @@ router.get('/', (req, res) => {
       }
     };
     
-    res.json({ success: true, data: configWithComputedStatus });
+    res.json({ success: true, data: hideSecrets(configWithComputedStatus) });
   } catch (error) {
     logger.error(`Error getting configuration: ${error.message}`);
     res.status(500).json({ success: false, error: 'Failed to get configuration' });
@@ -51,7 +63,7 @@ router.get('/:path', (req, res) => {
       });
     }
     
-    res.json({ success: true, data: value });
+    res.json({ success: true, data: hideSecrets(value, path.split('.').pop()) });
   } catch (error) {
     logger.error(`Error getting configuration path: ${error.message}`);
     res.status(500).json({ success: false, error: 'Failed to get configuration' });
