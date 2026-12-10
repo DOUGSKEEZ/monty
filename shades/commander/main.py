@@ -3,6 +3,7 @@
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.openapi.docs import get_redoc_html
 import uvicorn
 import logging
 import asyncio
@@ -68,7 +69,8 @@ app = FastAPI(
     - **Hardware Interface**: Direct Arduino communication
     """,
     version="1.0.0",
-    lifespan=lifespan
+    lifespan=lifespan,
+    redoc_url=None,  # served below with a pinned ReDoc version
 )
 
 # Timeout middleware
@@ -113,6 +115,16 @@ app.add_middleware(
 app.include_router(shades.router, prefix="/shades", tags=["Shade Control"])
 app.include_router(scenes.router, prefix="/scenes", tags=["Scene Control"])
 app.include_router(health.router, tags=["System Health"])
+
+# FastAPI's built-in /redoc loads redoc@next, which now points at ReDoc 3: an ES
+# module that a plain <script> tag can't run, so the page renders blank. Pin ReDoc 2.
+@app.get("/redoc", include_in_schema=False)
+async def redoc_html():
+    return get_redoc_html(
+        openapi_url=app.openapi_url,
+        title=f"{app.title} - ReDoc",
+        redoc_js_url="https://cdn.jsdelivr.net/npm/redoc@2/bundles/redoc.standalone.js",
+    )
 
 # Root endpoint
 @app.get("/", summary="ShadeCommander Info")
