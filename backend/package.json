@@ -15,7 +15,10 @@
     "fifo-test": "node direct-fifo-test.js",
     "pianobar": "HOST=0.0.0.0 node direct-pianobar-server.js",
     "lint": "eslint src/**/*.js",
-    "docs:check": "node scripts/check-openapi.js"
+    "docs:check": "node scripts/docs-check.js",
+    "docs:md": "node scripts/openapi-to-md.js",
+    "docs:live": "node scripts/check-live.js",
+    "docs:test": "node --test scripts/test/*.test.js"
   },
   "keywords": [
     "home-automation",
@@ -53,6 +56,8 @@
     "ws": "^8.18.2"
   },
   "devDependencies": {
+    "acorn": "^8.15.0",
+    "ajv": "^6.15.0",
     "eslint": "^8.56.0",
     "nodemon": "^3.1.10"
   }

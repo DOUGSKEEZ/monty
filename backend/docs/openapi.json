@@ -88,6 +88,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "required": ["status", "message", "time", "uptime", "memory", "env", "components"],
                   "properties": {
                     "status": {
                       "type": "string",
@@ -109,6 +110,7 @@
                     "memory": {
                       "type": "object",
                       "description": "Node.js process.memoryUsage(), in bytes",
+                      "required": ["rss", "heapTotal", "heapUsed", "external", "arrayBuffers"],
                       "properties": {
                         "rss": { "type": "integer" },
                         "heapTotal": { "type": "integer" },
@@ -123,6 +125,7 @@
                     },
                     "components": {
                       "type": "object",
+                      "required": ["config", "services"],
                       "properties": {
                         "config": { "type": "string", "enum": ["ok", "error"] },
                         "services": {
@@ -134,12 +137,13 @@
                     },
                     "services": {
                       "type": "object",
-                      "description": "Only when `full=true`. Keyed by service name.",
+                      "description": "Only when `full=true` (and at least one service is registered). Keyed by service name.",
                       "additionalProperties": {
                         "allOf": [
                           { "$ref": "#/components/schemas/ServiceStatus" },
                           {
                             "type": "object",
+                            "required": ["lastStatusChange", "lastError"],
                             "properties": {
                               "lastStatusChange": { "type": "string", "format": "date-time" },
                               "lastError": {
@@ -1926,6 +1930,611 @@
           }
         }
       }
+    },
+    "/api/jukebox/yt-dlp-version": {
+      "get": {
+        "tags": ["Jukebox"],
+        "summary": "Installed and latest yt-dlp versions",
+        "description": "The version of the `yt-dlp` binary the Jukebox runs (read fresh on every call) and the latest release on GitHub (looked up with a HEAD request and cached for an hour). Either is null when it can't be read; `upToDate` is then null too.",
+        "responses": {
+          "200": {
+            "description": "Versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "installed", "latest", "upToDate", "checkedAt"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "installed": { "type": "string", "nullable": true, "example": "2026.11.30" },
+                    "latest": { "type": "string", "nullable": true, "example": "2026.11.30" },
+                    "upToDate": { "type": "boolean", "nullable": true, "description": "`installed` equals `latest`; null when either is unknown" },
+                    "checkedAt": { "type": "integer", "nullable": true, "description": "When GitHub was last asked successfully, in milliseconds since 1970; null if never" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/search": {
+      "get": {
+        "tags": ["Jukebox"],
+        "summary": "Search YouTube",
+        "description": "Searches YouTube with yt-dlp for 10 results, drops channels, playlists, mixes and anything without a duration, and returns at most 7. Gives up after 5 seconds.",
+        "parameters": [
+          { "name": "q", "in": "query", "required": true, "description": "Search text", "schema": { "type": "string" }, "example": "piano sonata" },
+          { "name": "offset", "in": "query", "description": "Accepted, but not used yet: results always start with the first match", "schema": { "type": "integer", "default": 0 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "results"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "results": {
+                      "type": "array",
+                      "maxItems": 7,
+                      "items": {
+                        "type": "object",
+                        "required": ["title", "youtubeId", "duration", "parsedArtist", "parsedTitle"],
+                        "properties": {
+                          "title": { "type": "string", "description": "The video's title" },
+                          "youtubeId": { "type": "string", "example": "dQw4w9WgXcQ" },
+                          "duration": { "type": "number", "description": "Seconds" },
+                          "parsedArtist": { "type": "string", "description": "A guess at the artist, made from the title; empty when none was found" },
+                          "parsedTitle": { "type": "string", "description": "A guess at the song title, made from the title" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`q` is missing or blank",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "The search failed or timed out",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/play-youtube": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Play a YouTube video's audio",
+        "description": "Streams the audio through mpv. If Pianobar has the speakers, it is stopped first. The stream address is looked up with yt-dlp on every call.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["youtubeId"],
+                "properties": {
+                  "youtubeId": { "type": "string", "example": "dQw4w9WgXcQ" },
+                  "title": { "type": "string", "description": "Shown while playing", "default": "Unknown" },
+                  "artist": { "type": "string", "description": "Shown while playing", "default": "YouTube" },
+                  "duration": { "type": "number", "description": "Seconds, shown while playing", "default": 0 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Playback started",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "400": {
+            "description": "`youtubeId` is missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "The stream couldn't be found or played, or the speakers couldn't be taken",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/play-local": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Play a library track",
+        "description": "Plays one MP3 from the library through mpv. If Pianobar has the speakers, it is stopped first.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["filepath"],
+                "properties": {
+                  "filepath": { "type": "string", "description": "Full path of a library file, as `filepath` from `GET /api/jukebox/library`. Must be inside the library folder.", "example": "/home/monty/Music/Artist - Song.mp3" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Playback started",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "400": {
+            "description": "`filepath` is missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "The path is outside the library, the file doesn't exist, or it couldn't be played",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/play": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Resume playback",
+        "description": "Resumes the paused track. Does nothing, and still answers 200, when no track is loaded.",
+        "responses": {
+          "200": {
+            "description": "Resumed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/pause": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Pause playback",
+        "description": "Pauses the current track. Does nothing, and still answers 200, before the player has started.",
+        "responses": {
+          "200": {
+            "description": "Paused",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/stop": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Stop playback",
+        "description": "Stops the track, clears it and gives up the speakers. The queue doesn't advance.",
+        "responses": {
+          "200": {
+            "description": "Stopped",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/seek": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Seek within the track",
+        "description": "Moves the play position relative to where it is now. Ignored, but still 200, unless a track is playing.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["seconds"],
+                "properties": {
+                  "seconds": { "type": "number", "description": "Positive seeks forward, negative back", "example": 10 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Seeked",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "400": {
+            "description": "`seconds` isn't a number",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/next": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Skip to the next track",
+        "description": "Plays the On Deck track and moves In the Hole up to On Deck. With an empty queue, playback stops.",
+        "responses": {
+          "200": {
+            "description": "Skipped",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/volume": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Set the volume",
+        "description": "Sets mpv's volume. Ignored, but still 200, before the player has started.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["level"],
+                "properties": {
+                  "level": { "type": "number", "minimum": 0, "maximum": 100, "example": 70 }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Volume set",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "400": {
+            "description": "`level` is missing or outside 0–100",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/status": {
+      "get": {
+        "tags": ["Jukebox"],
+        "summary": "Playback status",
+        "description": "What's playing, where it is, and the queue.",
+        "responses": {
+          "200": {
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "isPlaying", "currentTrack", "position", "duration", "queue"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "isPlaying": { "type": "boolean" },
+                    "currentTrack": { "allOf": [{ "$ref": "#/components/schemas/JukeboxTrack" }], "nullable": true, "description": "Null when nothing is loaded" },
+                    "position": { "type": "number", "description": "Seconds into the track" },
+                    "duration": { "type": "number", "description": "Seconds; 0 when not known yet" },
+                    "queue": { "$ref": "#/components/schemas/JukeboxQueue" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/library": {
+      "get": {
+        "tags": ["Jukebox"],
+        "summary": "List the library",
+        "description": "Every MP3 in the library folder (`~/Music`), newest first. An unreadable folder gives an empty list.",
+        "responses": {
+          "200": {
+            "description": "Library tracks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "tracks"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "tracks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["filename", "artist", "title", "filepath", "savedAt", "sizeMB"],
+                        "properties": {
+                          "filename": { "type": "string", "example": "Artist - Song.mp3" },
+                          "artist": { "type": "string", "description": "The file name's text before the first ` - `, or `Unknown` when there is none" },
+                          "title": { "type": "string", "description": "The file name's text after the first ` - `, or the whole name" },
+                          "filepath": { "type": "string", "example": "/home/monty/Music/Artist - Song.mp3" },
+                          "savedAt": { "type": "string", "format": "date-time", "description": "The file's last-modified time" },
+                          "sizeMB": { "type": "number", "description": "Rounded to one decimal place", "example": 8.4 }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/artwork": {
+      "get": {
+        "tags": ["Jukebox"],
+        "summary": "Cover art for a library track",
+        "description": "The JPEG saved with the track, from the library's `artwork` folder.",
+        "parameters": [
+          { "name": "filepath", "in": "query", "required": true, "description": "The track's `filepath` from `GET /api/jukebox/library`. Must be inside the library folder.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image",
+            "content": { "image/jpeg": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "400": {
+            "description": "`filepath` is missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "403": {
+            "description": "`filepath` is outside the library",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "The track has no artwork",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/library/{filename}/file": {
+      "get": {
+        "tags": ["Jukebox"],
+        "summary": "Download a library MP3",
+        "description": "Sends one MP3 from the library. The bedside alarm Pi uses it to copy the chosen alarm song ahead of time. URL-encode the name: library names contain spaces and apostrophes. Range requests are supported.",
+        "parameters": [
+          { "name": "filename", "in": "path", "required": true, "description": "A bare `.mp3` file name, as `filename` from `GET /api/jukebox/library`", "schema": { "type": "string" }, "example": "Artist - Song.mp3" }
+        ],
+        "responses": {
+          "200": {
+            "description": "The MP3",
+            "content": { "audio/mpeg": { "schema": { "type": "string", "format": "binary" } } }
+          },
+          "400": {
+            "description": "Not a bare `.mp3` name inside the library (a path separator, `..`, or another extension)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "404": {
+            "description": "No such file in the library",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/save": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Save a YouTube track to the library",
+        "description": "Starts a background yt-dlp download of the audio as `Artist - Title.mp3`, and fetches the video's thumbnail as its artwork. Answers as soon as the download starts; when it ends, the Pianobar WebSocket broadcasts `{ source: \"jukebox\", type: \"save-complete\" }` or `type: \"save-failed\"` with the file name (and the error).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["youtubeId", "artist", "title"],
+                "properties": {
+                  "youtubeId": { "type": "string", "example": "dQw4w9WgXcQ" },
+                  "artist": { "type": "string", "description": "Used in the file name, with characters files can't hold removed" },
+                  "title": { "type": "string", "description": "Used in the file name, with characters files can't hold removed" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Download started",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "status", "filename"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "status": { "type": "string", "enum": ["saving"] },
+                    "filename": { "type": "string", "example": "Artist - Song.mp3" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`youtubeId`, `artist` or `title` is missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "The track is already in the library, or the download couldn't start",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/library/{filename}": {
+      "delete": {
+        "tags": ["Jukebox"],
+        "summary": "Delete a library track",
+        "description": "Deletes the MP3 and its artwork, stopping playback first if it is the track playing.",
+        "parameters": [
+          { "name": "filename", "in": "path", "required": true, "description": "`filename` from `GET /api/jukebox/library`", "schema": { "type": "string" }, "example": "Artist - Song.mp3" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SuccessMessage" } } }
+          },
+          "400": {
+            "description": "`filename` is empty",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "No such track (this route answers 500, not 404), a name outside the library, or the delete failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/queue": {
+      "get": {
+        "tags": ["Jukebox"],
+        "summary": "The play queue",
+        "description": "The queue has two slots: On Deck plays next, then In the Hole.",
+        "responses": {
+          "200": {
+            "description": "Queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "type": "object", "required": ["success"], "properties": { "success": { "type": "boolean" } } },
+                    { "$ref": "#/components/schemas/JukeboxQueue" }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Add a library track to the queue",
+        "description": "Puts the track in the first empty slot, On Deck before In the Hole. The file isn't checked for existence here.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["filepath"],
+                "properties": {
+                  "filepath": { "type": "string", "description": "`filepath` from `GET /api/jukebox/library`. Must be inside the library folder." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Added",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/JukeboxQueueChange" } } }
+          },
+          "400": {
+            "description": "`filepath` is missing",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "Both slots are full, or the path is outside the library",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/queue/{slot}": {
+      "delete": {
+        "tags": ["Jukebox"],
+        "summary": "Remove a track from the queue",
+        "description": "Empties one slot. Removing On Deck moves In the Hole up.",
+        "parameters": [
+          { "name": "slot", "in": "path", "required": true, "schema": { "type": "string", "enum": ["onDeck", "inTheHole"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/JukeboxQueueChange" } } }
+          },
+          "400": {
+            "description": "`slot` isn't `onDeck` or `inTheHole`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
+    "/api/jukebox/kill": {
+      "post": {
+        "tags": ["Jukebox"],
+        "summary": "Force-reset a stuck Jukebox",
+        "description": "For when stop doesn't work. Detaches the player, force-kills every Jukebox mpv process, removes mpv's control socket, resets the playback state, gives up the speakers, and tells WebSocket clients with a `source-killed` message.",
+        "responses": {
+          "200": {
+            "description": "Reset done",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "processesKilled", "socketCleaned", "stateReset"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string", "example": "Jukebox killed successfully (1 process)" },
+                    "processesKilled": { "type": "integer", "description": "mpv processes that were running and are now gone" },
+                    "socketCleaned": { "type": "boolean", "description": "Always true" },
+                    "stateReset": { "type": "boolean", "description": "Always true" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The reset failed partway",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1942,38 +2551,92 @@
           }
         }
       },
-      "SuccessResponse": {
+      "Error": {
         "type": "object",
+        "description": "An error with only a message",
+        "required": ["error"],
         "properties": {
-          "success": {
-            "type": "boolean"
-          },
-          "message": {
-            "type": "string"
-          },
-          "data": {
-            "type": "object"
-          }
+          "error": { "type": "string", "description": "What went wrong" }
         }
       },
       "ErrorResponse": {
         "type": "object",
+        "required": ["success", "error"],
         "properties": {
-          "success": {
-            "type": "boolean",
-            "example": false
-          },
-          "error": {
-            "type": "string"
-          },
-          "details": {
-            "type": "string"
-          }
+          "success": { "type": "boolean", "example": false },
+          "error": { "type": "string", "description": "What went wrong" }
+        }
+      },
+      "ErrorWithMessage": {
+        "type": "object",
+        "required": ["success", "message", "error"],
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "message": { "type": "string", "description": "What was being attempted" },
+          "error": { "type": "string", "description": "What went wrong" }
+        }
+      },
+      "ErrorWithDetails": {
+        "type": "object",
+        "required": ["success", "error", "details"],
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "error": { "type": "string", "description": "What was being attempted" },
+          "details": { "type": "string", "description": "What went wrong" }
+        }
+      },
+      "SuccessMessage": {
+        "type": "object",
+        "required": ["success", "message"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "message": { "type": "string", "description": "What was done" }
+        }
+      },
+      "JukeboxTrack": {
+        "type": "object",
+        "description": "The track the Jukebox is playing or has loaded",
+        "required": ["title", "artist", "duration", "youtubeId", "filepath", "source"],
+        "properties": {
+          "title": { "type": "string" },
+          "artist": { "type": "string" },
+          "duration": { "type": "number", "description": "Seconds, as given when playback started; 0 for library tracks (the status `duration` has mpv's figure)" },
+          "youtubeId": { "type": "string", "nullable": true, "description": "Null for library tracks" },
+          "filepath": { "type": "string", "nullable": true, "description": "Null for YouTube tracks" },
+          "source": { "type": "string", "enum": ["youtube", "library"] }
+        }
+      },
+      "JukeboxQueueTrack": {
+        "type": "object",
+        "required": ["filename", "artist", "title", "filepath"],
+        "properties": {
+          "filename": { "type": "string", "example": "Artist - Song.mp3" },
+          "artist": { "type": "string" },
+          "title": { "type": "string" },
+          "filepath": { "type": "string", "example": "/home/monty/Music/Artist - Song.mp3" }
+        }
+      },
+      "JukeboxQueue": {
+        "type": "object",
+        "required": ["onDeck", "inTheHole"],
+        "properties": {
+          "onDeck": { "allOf": [{ "$ref": "#/components/schemas/JukeboxQueueTrack" }], "nullable": true, "description": "Plays next; null when empty" },
+          "inTheHole": { "allOf": [{ "$ref": "#/components/schemas/JukeboxQueueTrack" }], "nullable": true, "description": "Plays after On Deck; null when empty" }
+        }
+      },
+      "JukeboxQueueChange": {
+        "type": "object",
+        "required": ["success", "message", "queue"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "message": { "type": "string" },
+          "queue": { "$ref": "#/components/schemas/JukeboxQueue" }
         }
       },
       "ServiceStatus": {
         "type": "object",
         "description": "One service in the backend's service registry",
+        "required": ["status", "isCore", "uptime", "metrics"],
         "properties": {
           "status": {
             "type": "string",
@@ -1990,7 +2653,15 @@
           },
           "metrics": {
             "type": "object",
-            "description": "Health-check counters (successCount, errorCount, avgResponseTime and lastResponseTime in ms), plus any metrics the service adds itself",
+            "description": "Health-check counters, plus any metrics the service adds itself (these vary by service, so they aren't listed)",
+            "required": ["successCount", "errorCount", "totalResponseTime", "avgResponseTime", "lastResponseTime"],
+            "properties": {
+              "successCount": { "type": "integer" },
+              "errorCount": { "type": "integer" },
+              "totalResponseTime": { "type": "number", "description": "Milliseconds, summed over all health checks" },
+              "avgResponseTime": { "type": "number", "nullable": true, "description": "Milliseconds. Can be null" },
+              "lastResponseTime": { "type": "number", "nullable": true, "description": "Milliseconds; null until the first timed check" }
+            },
             "additionalProperties": true
           }
         }

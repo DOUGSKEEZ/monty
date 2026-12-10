@@ -1,0 +1,22 @@
+{
+  "GET /api/debug/services": {
+    "fingerprint": "20ef368bf1ec",
+    "reviewed": "2026-12-09",
+    "note": "200 is a map built in a loop over serviceRegistry.services, one { status, metrics, isCore, uptime } per service (src/server.js). docs:live checks it against ServiceStatus."
+  },
+  "GET /api/jukebox/queue": {
+    "fingerprint": "f5b38c1e2bdf",
+    "reviewed": "2026-12-09",
+    "note": "200 spreads JukeboxService.getQueue(), read: returns { onDeck, inTheHole }, each a queue track or null. docs:live has seen both slots null only."
+  },
+  "GET /api/jukebox/status": {
+    "fingerprint": "9f6ff3c32a7a",
+    "reviewed": "2026-12-09",
+    "note": "200 spreads JukeboxService.getStatus(), read: returns { isPlaying, currentTrack, position, duration, queue }; currentTrack is set in playYouTube()/playLocal(). docs:live has seen the idle state only."
+  },
+  "POST /api/jukebox/save": {
+    "fingerprint": "cbed67d37fd0",
+    "reviewed": "2026-12-09",
+    "note": "200 spreads JukeboxService.saveTrack(), read: its only return is { status: 'saving', filename }; it throws (500) when the file already exists."
+  }
+}
