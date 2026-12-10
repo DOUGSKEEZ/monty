@@ -23,7 +23,7 @@ Contact: Monty Home Automation
 - **Weather** (7 routes): Weather data and forecasts
 - **Scheduler** (25 routes): Automated scene scheduling and wake-up alarms
 - **Bluetooth** (10 routes): Bluetooth speaker connectivity
-- **Pianobar** (23 routes): Music playback via Pianobar (Pandora)
+- **Pianobar** (23 routes): Pandora music through Pianobar. The backend controls Pianobar by writing keys to its control pipe (`~/.config/pianobar/ctl`), and Pianobar's event hook reports songs and stations back. Live updates come over a WebSocket at `/api/pianobar/ws`, shared with the Jukebox. On connect the server sends the current `status` and `bluetooth` link state, then pushes Pianobar's `status`, `song`, `love`, `stations` and `history` messages, `bluetooth` link changes, the Jukebox's `song`, `playback-progress`, `queue-updated`, `save-complete` and `save-failed`, `source-killed` when one player stops the other, and a `ping` keepalive. A client may send `ping` (answered with `pong`), and `subscribe-progress` or `unsubscribe-progress` for the Jukebox's progress.
 - **Jukebox** (20 routes): YouTube and local-library playback through mpv, with a saved-song library and a play queue
 - **Cameras** (7 routes): Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages.
 - **State** (3 routes): Application state persistence
@@ -2589,38 +2589,82 @@ The connected speakers' RSSI from `hcitool rssi`. Answers 200 even when it can't
 
 ## Pianobar
 
-Music playback via Pianobar (Pandora)
+Pandora music through Pianobar. The backend controls Pianobar by writing keys to its control pipe (`~/.config/pianobar/ctl`), and Pianobar's event hook reports songs and stations back. Live updates come over a WebSocket at `/api/pianobar/ws`, shared with the Jukebox. On connect the server sends the current `status` and `bluetooth` link state, then pushes Pianobar's `status`, `song`, `love`, `stations` and `history` messages, `bluetooth` link changes, the Jukebox's `song`, `playback-progress`, `queue-updated`, `save-complete` and `save-failed`, `source-killed` when one player stops the other, and a `ping` keepalive. A client may send `ping` (answered with `pong`), and `subscribe-progress` or `unsubscribe-progress` for the Jukebox's progress.
 
 ### POST /api/pianobar/initialize
 
-**Initialize Pianobar**
+**Create the control pipe**
 
-Initialize Pianobar music service
+Makes sure Pianobar's control pipe (`~/.config/pianobar/ctl`) exists, creating it, or replacing a file that isn't a pipe. Doesn't start Pianobar.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Pianobar initialized |
-| 500 | Initialization failed |
+| 200 | Done, or not: check `success` |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · PianobarCommandResult |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/status
 
 **Get Pianobar status**
 
-Get current Pianobar process status with stale cache detection
+Checks for a pianobar process and reads the status file (`data/cache/pianobar_status.json`). If the file says running but no process exists, this call rewrites the file as stopped and answers with `fromCache: false`. Always answers 200: on an error it reports stopped, with `error`.
 
 **Parameters**
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `silent` | query | string | no | One of: `true`, `false`. |
+| `silent` | query | string | no | `true` quiets most of this call's log lines |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Pianobar status |
+| 200 | Status |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes | The status file's fields, corrected by the process check |
+| `data.status` | string | yes | One of: `playing`, `paused`, `stopped`. |
+| `data.isPianobarRunning` | boolean | yes | Whether a pianobar process exists now |
+| `data.isPlaying` | boolean | no | True only while the process exists and the file says playing. Absent if the file has no `isPlaying` and the process exists |
+| `data.fromCache` | boolean | yes | False only when this call found the file stale and rewrote it |
+| `data.updateTime` | integer | no | The time of this answer, in milliseconds since the epoch. Absent after an error |
+| `data.startTime` | integer | no | When `POST /api/pianobar/start` last ran (ms) |
+| `data.stopTime` | integer | no | When Pianobar was stopped, or a stale file corrected (ms) |
+| `data.killTime` | integer | no | When `POST /api/pianobar/kill` last ran (ms) |
+| `data.note` | string | no | Why the file was last rewritten, after a correction or a kill |
+| `data.corrected` | boolean | no | Set when the WebSocket service corrected a stale file |
+| `data.error` | string | no | From a stop that failed, or from this call |
 
 ### GET /api/pianobar/history
 
@@ -2667,104 +2711,299 @@ The songs played before the current one in this Pianobar session, oldest first, 
 
 **Get Pianobar state**
 
-Get combined Pianobar state including current song and playback status
+Player status from the status file (no process check) and the current song from `GET /api/pianobar/sync-state`, in one object. Always answers 200: on an error it returns stopped defaults, with `version: 0` and `error`.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Pianobar state |
+| 200 | State |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.version` | integer | yes | 1, or 0 after an error. Example: `1`. |
+| `data.timestamp` | integer | yes | The time of this answer (ms) |
+| `data.player` | object | yes |  |
+| `data.player.isRunning` | boolean | yes |  |
+| `data.player.isPlaying` | boolean | yes |  |
+| `data.player.status` | string | yes | One of: `playing`, `paused`, `stopped`. |
+| `data.currentSong` | object | yes | Empty strings and zeros come back as null |
+| `data.currentSong.title` | string, nullable | yes |  |
+| `data.currentSong.artist` | string, nullable | yes |  |
+| `data.currentSong.album` | string, nullable | yes |  |
+| `data.currentSong.stationName` | string, nullable | yes |  |
+| `data.currentSong.songDuration` | integer, nullable | yes | Seconds |
+| `data.currentSong.songPlayed` | integer, nullable | yes | Seconds |
+| `data.currentSong.rating` | integer, nullable | yes | 1 when loved |
+| `data.currentSong.coverArt` | string, nullable | yes | Image URL |
+| `data.currentSong.detailUrl` | string, nullable | yes | The song's Pandora page |
+| `data.stations` | array | yes | Always empty: use `GET /api/pianobar/stations`. Maximum items: 0. |
+| `data.stations[]` | string |  |  |
+| `data.error` | string | no | Only after an error |
 
 ### POST /api/pianobar/start
 
 **Start Pianobar**
 
-Start Pianobar process
+Stops the Jukebox if it's the active player (through the AudioBroker), starts pianobar unless a pianobar process is already running, and marks the status file playing. It doesn't wait to see Pianobar start. While a start runs, and for 3 seconds after, another call does nothing and answers `Pianobar start already in progress`.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Pianobar started |
-| 500 | Start failed |
+| 200 | Started, or a start was already in progress |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `message` | string | yes | Example: `Pianobar started successfully`. |
+| `isPlaying` | boolean | yes | Example: `true`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/stop
 
 **Stop Pianobar**
 
-Stop Pianobar process gracefully
+Writes `q` (quit) to the control pipe, releases the AudioBroker and marks the status file stopped. Always answers `success: true`: `commandResult` says whether the quit was sent.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Pianobar stopped |
+| 200 | Stopped |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `message` | string | yes | Example: `Pianobar stopped successfully`. |
+| `isPlaying` | boolean | yes | Example: `false`. |
+| `commandResult` | object · PianobarCommandResult | yes | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `commandResult.success` | boolean | yes |  |
+| `commandResult.message` | string | no | Example: `Command 'n' sent successfully`. |
+| `commandResult.command` | string | no | The command, without its newline. Example: `n`. |
+| `commandResult.duration` | integer | no | Milliseconds the write took |
+| `commandResult.skipped` | boolean | no | True when Pianobar wasn't running |
+| `commandResult.error` | string | no | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/play
 
-**Play/Resume music**
+**Resume playback**
 
-Play or resume music playback
+Writes `P` (resume) to the control pipe. If it was sent, marks the status file playing and ends the pause timing kept for `GET /api/pianobar/sync-state`.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Playback started/resumed |
+| 200 | Sent, or not: check `success` |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · PianobarCommandResult |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/pause
 
-**Pause music**
+**Pause playback**
 
-Pause music playback
+Writes `S` (pause) to the control pipe. If it was sent, marks the status file paused and starts the pause timing kept for `GET /api/pianobar/sync-state`.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Playback paused |
+| 200 | Sent, or not: check `success` |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · PianobarCommandResult |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/next
 
-**Skip to next song**
+**Skip to the next song**
 
-Skip to the next song
+Writes `n` to the control pipe.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Skipped to next song |
+| 200 | Sent, or not: check `success` |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · PianobarCommandResult |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/love
 
-**Love current song**
+**Love the current song**
 
-Mark current song as loved (thumbs up)
+Writes `+` (thumbs up) to the control pipe.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Song loved |
+| 200 | Sent, or not: check `success` |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · PianobarCommandResult |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/stations
 
-**Get station list**
+**Get the station list**
 
-Get list of available Pandora stations
+The station list Pianobar last reported, cached in `data/cache/pianobar_stations.json`. Until Pianobar has reported one, returns six made-up stations with `mock: true` and writes them to the cache. Always answers 200: on an error it returns the made-up list with a `message`.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `silent` | query | string | no | `true` skips the log line when the made-up list can't be written |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Station list |
+| 200 | Stations |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `data` | object | yes |  |
+| `data.stations` | array | yes | Station names, in Pianobar's order. Example: `["Quick Mix","Today's Hits","Classic Rock"]`. |
+| `data.stations[]` | string |  |  |
+| `data.mock` | boolean | yes | True for the made-up list |
+| `message` | string | no | Only with the made-up list |
 
 ### POST /api/pianobar/select-station
 
-**Select station**
+**Change station**
 
-Switch to a different Pandora station
+Writes `s` and the station's number to the control pipe.
 
 **Request body** (required)
 
@@ -2772,43 +3011,130 @@ Switch to a different Pandora station
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `stationId` | string | yes | Station ID to switch to |
+| `stationId` | string | yes | The station's number in Pianobar's list. The web page sends the station's position in `GET /api/pianobar/stations`, counting from 0, as a string; a JSON number works too. Example: `3`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Station selected |
+| 200 | Sent, or not: check `success` |
+| 400 | `stationId` is missing or empty |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · PianobarCommandResult |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/refresh-stations
 
-**Refresh station list**
+**Re-read the station list**
 
-Refresh the cached station list from Pandora
+Re-reads the cached station list; doesn't contact Pandora. The WebSocket service updates the cache whenever Pianobar reports its stations.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Stations refreshed |
+| 200 | Read, or no cache file yet (`success: false`) |
+| 500 | The cache file couldn't be read |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `message` | string | yes | Example: `Stations refreshed from cache`. |
+| `data` | object | yes |  |
+| `data.stations` | array | yes | Example: `["Quick Mix","Today's Hits"]`. |
+| `data.stations[]` | string |  |  |
+| `data.lastUpdated` | string (date-time) | no | When the list was cached. Absent for the made-up list |
+| `data.count` | integer | yes | Example: `2`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/kill
 
-**Force kill Pianobar**
+**Force-kill Pianobar**
 
-Force kill Pianobar process (emergency stop)
+Sends SIGKILL to every pianobar process and marks the status file stopped. For when `POST /api/pianobar/stop` doesn't work.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Pianobar killed |
+| 200 | Killed, or none were running |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `message` | string | yes | Example: `Successfully force-killed 1 pianobar process(es)`. |
+| `pidsKilled` | array | yes | Process ids, as strings. Example: `["12345"]`. |
+| `pidsKilled[]` | string |  |  |
+| `processesFound` | integer | yes | Example: `1`. |
+| `errors` | array | no | Only when a kill failed |
+| `errors[]` | string |  |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/command
 
-**Send raw command**
+**Send a raw command**
 
-Send a raw command to Pianobar FIFO
+Writes `command` and a newline to the control pipe, as if typed at Pianobar's keyboard.
 
 **Request body** (required)
 
@@ -2816,79 +3142,261 @@ Send a raw command to Pianobar FIFO
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `command` | string | yes | Raw Pianobar command |
+| `command` | string | yes | Pianobar keys, such as `n` to skip the song. Example: `n`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Command sent |
+| 200 | Sent, or not: check `success` |
+| 400 | `command` is missing or empty |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · PianobarCommandResult |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/health
 
-**Pianobar health check**
+**Check the control pipe**
 
-Get Pianobar service health status
+Checks that Pianobar's control pipe exists and is a pipe. Doesn't check whether Pianobar is running. Always answers 200.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Health status |
+| 200 | Health |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `status` | string | yes | One of: `ok`, `warning`. |
+| `message` | string | yes | Example: `Pianobar interface ready`. |
+| `details` | object | yes | After an error, only `lastUpdated` |
+| `details.fifoExists` | boolean | no |  |
+| `details.isFifo` | boolean | no |  |
+| `details.fifoPath` | string | no | Example: `/home/monty/.config/pianobar/ctl`. |
+| `details.commandInterfaceCreated` | boolean | no | Whether a route has used the command interface since the backend started |
+| `details.lastUpdated` | integer | yes | The time of this answer (ms) |
 
 ### GET /api/pianobar/debug-events
 
-**Get debug events**
+**List event files**
 
-Get recent Pianobar events for debugging
+Lists Pianobar's event directory (`~/.config/pianobar/event_data`). The WebSocket service deletes each event file once it has handled it, so this is usually empty.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Debug events |
+| 200 | Event files |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `eventDir` | string | yes | Example: `/home/monty/.config/pianobar/event_data`. |
+| `totalFiles` | integer | yes |  |
+| `recentFiles` | array | yes | The last 10 files the directory listing returns |
+| `recentFiles[]` | object |  |  |
+| `recentFiles[].name` | string | yes | Example: `songstart-1765300000000.json`. |
+| `recentFiles[].size` | integer | no | Bytes |
+| `recentFiles[].mtime` | string (date-time) | no |  |
+| `recentFiles[].age` | integer | no | Milliseconds since it was written |
+| `recentFiles[].error` | string | no | Instead of the other fields, when the file couldn't be read |
+| `error` | string, nullable | yes | Why the directory couldn't be read, or null |
+| `timestamp` | integer | yes | The time of this answer (ms) |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/current-track
 
-**Get current track**
+**Read the newest song event**
 
-Get currently playing track information
+Reads the newest `songstart` event file and works out how far into the song it is from the file's time, without counting pauses. The WebSocket service deletes event files once handled, so this normally finds none and answers `success: false`. `GET /api/pianobar/sync-state` has the current song.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Current track info |
+| 200 | The song, or none found (`success: false`) |
+| 500 | The event directory or the newest event file couldn't be read |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `No recent song events found`. |
+| `track` | object | no |  |
+| `track.title` | string | yes |  |
+| `track.artist` | string | yes |  |
+| `track.album` | string | yes |  |
+| `track.stationName` | string | yes |  |
+| `track.songDuration` | integer | yes | Seconds |
+| `track.songPlayed` | integer | yes | Seconds since the event, up to `songDuration` |
+| `track.rating` | integer | yes | 1 when loved |
+| `track.coverArt` | string | yes | Image URL |
+| `track.detailUrl` | string | yes | The song's Pandora page |
+| `track.eventTimestamp` | integer | yes | From the event file's name (ms) |
+| `track.calculatedAt` | integer | yes | The time of this answer (ms) |
+| `debug` | object | no |  |
+| `debug.elapsedMs` | integer | yes |  |
+| `debug.elapsedSeconds` | integer | yes |  |
+| `debug.songStartTime` | string (date-time) | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/debug-logs
 
-**Get debug logs**
+**Read Pianobar's logs**
 
-Get recent Pianobar debug logs
+The last 1,000 characters of Pianobar's output log (`/tmp/pianobar_stdout.log`) and error log (`/tmp/pianobar_stderr.log`), and the pianobar process ids. A log that can't be read holds the read error instead.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Debug logs |
+| 200 | Logs |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `logs` | object | yes |  |
+| `logs.stdout` | string | yes |  |
+| `logs.stderr` | string | yes |  |
+| `logs.isRunning` | boolean | yes |  |
+| `logs.pids` | array | yes | Process ids, as strings |
+| `logs.pids[]` | string |  |  |
+| `timestamp` | string (date-time) | yes |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/sync-state
 
-**Get sync state**
+**Get the song and play timing**
 
-Get synchronized state for cross-device consistency
+The current song and play timing the backend keeps in memory. The WebSocket service posts to it when a song starts and on each pause and resume. `track.songPlayed` is worked out on each call, leaving out paused time. Empty after a backend restart until the next song starts.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Sync state |
+| 200 | State |
+| 500 | Unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `state` | object · PianobarSyncState | yes | The song and play timing the backend keeps in memory. All times are milliseconds since the epoch. |
+| `state.shared` | object | yes |  |
+| `state.shared.isRunning` | boolean | yes |  |
+| `state.shared.isPlaying` | boolean | yes |  |
+| `state.shared.currentStation` | string | yes | Nothing posts this today, so it stays empty |
+| `state.shared.bluetoothConnected` | boolean | yes | Nothing posts this today, so it stays false |
+| `state.track` | object · PianobarTrack | yes | A song as Pianobar's `songstart` event reports it. Missing text is an empty string and missing numbers are 0. |
+| `state.track.title` | string | yes | Example: `Song Title`. |
+| `state.track.artist` | string | yes | Example: `Artist`. |
+| `state.track.album` | string | yes | Example: `Album`. |
+| `state.track.stationName` | string | yes | Example: `Quick Mix`. |
+| `state.track.songDuration` | integer | yes | Seconds. Example: `215`. |
+| `state.track.songPlayed` | integer | yes | Seconds. Example: `42`. |
+| `state.track.rating` | integer | yes | 1 when loved. Example: `0`. |
+| `state.track.coverArt` | string | yes | Image URL |
+| `state.track.detailUrl` | string | yes | The song's Pandora page |
+| `state.lastUpdated` | integer | yes | The last post, or when the backend started |
+| `state.songStartTime` | integer, nullable | yes | When the current song started, or null before the first |
+| `state.pauseStartTime` | integer, nullable | yes | When the current pause began, or null when not paused |
+| `state.totalPausedMs` | integer | yes | Milliseconds paused during the current song, not counting a pause still going |
+| `timestamp` | integer | yes | The time of this answer (ms) |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### POST /api/pianobar/sync-state
 
-**Update sync state**
+**Update the song and play timing**
 
-Update synchronized state from external device
+Used by the WebSocket service. Fields in `shared` and `track` are merged into the stored state as sent, so a field not listed here is stored and returned too. A new `track.title` restarts the song clock.
 
 **Request body** (required)
 
@@ -2896,31 +3404,134 @@ Update synchronized state from external device
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `track` | object | no | Current track information |
+| `shared` | object | no |  |
+| `shared.isRunning` | boolean | no |  |
+| `shared.isPlaying` | boolean | no | Turning true with a song known and no song clock running starts the clock |
+| `shared.currentStation` | string | no |  |
+| `shared.bluetoothConnected` | boolean | no |  |
+| `track` | object | no |  |
+| `track.title` | string | no |  |
+| `track.artist` | string | no |  |
+| `track.album` | string | no |  |
+| `track.stationName` | string | no |  |
+| `track.songDuration` | integer | no | Seconds |
+| `track.songPlayed` | integer | no | Seconds |
+| `track.rating` | integer | no |  |
+| `track.coverArt` | string | no |  |
+| `track.detailUrl` | string | no |  |
+| `pauseAction` | string | no | Starts a pause, or ends one and adds it to `totalPausedMs`. One of: `pause`, `resume`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Sync state updated |
+| 200 | Updated |
+| 500 | The request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `state` | object · PianobarSyncState | yes | The song and play timing the backend keeps in memory. All times are milliseconds since the epoch. |
+| `state.shared` | object | yes |  |
+| `state.shared.isRunning` | boolean | yes |  |
+| `state.shared.isPlaying` | boolean | yes |  |
+| `state.shared.currentStation` | string | yes | Nothing posts this today, so it stays empty |
+| `state.shared.bluetoothConnected` | boolean | yes | Nothing posts this today, so it stays false |
+| `state.track` | object · PianobarTrack | yes | A song as Pianobar's `songstart` event reports it. Missing text is an empty string and missing numbers are 0. |
+| `state.track.title` | string | yes | Example: `Song Title`. |
+| `state.track.artist` | string | yes | Example: `Artist`. |
+| `state.track.album` | string | yes | Example: `Album`. |
+| `state.track.stationName` | string | yes | Example: `Quick Mix`. |
+| `state.track.songDuration` | integer | yes | Seconds. Example: `215`. |
+| `state.track.songPlayed` | integer | yes | Seconds. Example: `42`. |
+| `state.track.rating` | integer | yes | 1 when loved. Example: `0`. |
+| `state.track.coverArt` | string | yes | Image URL |
+| `state.track.detailUrl` | string | yes | The song's Pandora page |
+| `state.lastUpdated` | integer | yes | The last post, or when the backend started |
+| `state.songStartTime` | integer, nullable | yes | When the current song started, or null before the first |
+| `state.pauseStartTime` | integer, nullable | yes | When the current pause began, or null when not paused |
+| `state.totalPausedMs` | integer | yes | Milliseconds paused during the current song, not counting a pause still going |
+| `timestamp` | integer | yes | Same as `state.lastUpdated` |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
 
 ### GET /api/pianobar/modes
 
-**Get available station modes**
+**Get the station's modes**
 
-Get available modes for current Pandora station
+Asks Pianobar for the current station's modes: writes `=m` to the control pipe, waits 1.5 seconds, writes `i` to close the menu, then reads the list from Pianobar's output log. Pianobar's mode menu is open meanwhile. When the Pianobar service doesn't see Pianobar running, answers `success: false` without writing anything.
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Available modes |
+| 200 | The modes, or not (`success: false` with a `message`) |
+| 500 | The Pianobar service isn't available, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `message` | string | no | Only when `success` is false. Example: `Pianobar is not running`. |
+| `modes` | array | yes |  |
+| `modes[]` | object · PianobarMode |  | A station mode, as Pianobar's mode menu lists it |
+| `modes[].id` | integer | yes | For `POST /api/pianobar/mode`. Example: `2`. |
+| `modes[].name` | string | yes | Example: `Crowd Faves`. |
+| `modes[].description` | string | yes | Example: `What the mode plays`. |
+| `modes[].active` | boolean | yes | True for the station's current mode |
+| `activeMode` | object, nullable | yes |  |
+| `activeMode` | part 1: object · PianobarMode |  | A station mode, as Pianobar's mode menu lists it |
+| `activeMode.id` | integer | yes | For `POST /api/pianobar/mode`. Example: `2`. |
+| `activeMode.name` | string | yes | Example: `Crowd Faves`. |
+| `activeMode.description` | string | yes | Example: `What the mode plays`. |
+| `activeMode.active` | boolean | yes | True for the station's current mode |
+| `stationId` | string, nullable | yes | Pandora's id for the station, from the log. Example: `1234567890`. |
+| `stationName` | string, nullable | yes | Example: `Quick Mix`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | Example: `Error fetching station modes`. |
+| `error` | string | no | Only after an unexpected error |
+| `modes` | array | yes | Always empty. Maximum items: 0. |
+| `modes[]` | object · PianobarMode |  | A station mode, as Pianobar's mode menu lists it |
+| `modes[].id` | integer | yes | For `POST /api/pianobar/mode`. Example: `2`. |
+| `modes[].name` | string | yes | Example: `Crowd Faves`. |
+| `modes[].description` | string | yes | Example: `What the mode plays`. |
+| `modes[].active` | boolean | yes | True for the station's current mode |
+| `activeMode` | object, nullable | yes | Always null |
+| `activeMode` | part 1: object · PianobarMode |  | A station mode, as Pianobar's mode menu lists it |
+| `activeMode.id` | integer | yes | For `POST /api/pianobar/mode`. Example: `2`. |
+| `activeMode.name` | string | yes | Example: `Crowd Faves`. |
+| `activeMode.description` | string | yes | Example: `What the mode plays`. |
+| `activeMode.active` | boolean | yes | True for the station's current mode |
+| `stationId` | string, nullable | yes | Always null |
+| `stationName` | string, nullable | yes | Always null |
 
 ### POST /api/pianobar/mode
 
-**Set station mode**
+**Change the station's mode**
 
-Change station mode (e.g., Artist Only Radio, Song Radio, etc.)
+Writes `=m` and the mode's id to the control pipe, waits 2 seconds, then writes `i` to close any open menu. `success` means the command was written; the change isn't confirmed.
 
 **Request body** (required)
 
@@ -2928,13 +3539,44 @@ Change station mode (e.g., Artist Only Radio, Song Radio, etc.)
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `modeId` | string | yes | Mode ID to switch to |
+| `modeId` | integer | yes | From `GET /api/pianobar/modes`. Must be a JSON number; outside 0 to 6 the answer is 200 with `success: false`. Minimum: 0. Maximum: 6. Example: `2`. |
 
 **Responses**
 
 | Code | Description |
 | --- | --- |
-| 200 | Mode changed |
+| 200 | Written, or refused (`success: false`): Pianobar isn't running or `modeId` is out of range |
+| 400 | `modeId` is missing or not a number |
+| 500 | The Pianobar service isn't available, the request had no JSON body, or an unexpected error |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `message` | string | yes | Example: `Mode selected successfully`. |
+| `modeId` | integer | no | Only when `success` is true. Example: `2`. |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | Example: `Missing or invalid modeId parameter`. |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | Example: `Error selecting station mode`. |
+| `error` | string | no | Only after an unexpected error |
 
 ---
 
@@ -4803,6 +5445,68 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 | --- | --- | --- | --- |
 | `success` | boolean | yes |  |
 | `keepConnected` | boolean | yes |  |
+
+### PianobarCommandResult
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true. |
+| `success` | boolean | yes |  |
+| `message` | string | no | Example: `Command 'n' sent successfully`. |
+| `command` | string | no | The command, without its newline. Example: `n`. |
+| `duration` | integer | no | Milliseconds the write took |
+| `skipped` | boolean | no | True when Pianobar wasn't running |
+| `error` | string | no | What went wrong |
+
+### PianobarTrack
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | A song as Pianobar's `songstart` event reports it. Missing text is an empty string and missing numbers are 0. |
+| `title` | string | yes | Example: `Song Title`. |
+| `artist` | string | yes | Example: `Artist`. |
+| `album` | string | yes | Example: `Album`. |
+| `stationName` | string | yes | Example: `Quick Mix`. |
+| `songDuration` | integer | yes | Seconds. Example: `215`. |
+| `songPlayed` | integer | yes | Seconds. Example: `42`. |
+| `rating` | integer | yes | 1 when loved. Example: `0`. |
+| `coverArt` | string | yes | Image URL |
+| `detailUrl` | string | yes | The song's Pandora page |
+
+### PianobarSyncState
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | The song and play timing the backend keeps in memory. All times are milliseconds since the epoch. |
+| `shared` | object | yes |  |
+| `shared.isRunning` | boolean | yes |  |
+| `shared.isPlaying` | boolean | yes |  |
+| `shared.currentStation` | string | yes | Nothing posts this today, so it stays empty |
+| `shared.bluetoothConnected` | boolean | yes | Nothing posts this today, so it stays false |
+| `track` | object · PianobarTrack | yes | A song as Pianobar's `songstart` event reports it. Missing text is an empty string and missing numbers are 0. |
+| `track.title` | string | yes | Example: `Song Title`. |
+| `track.artist` | string | yes | Example: `Artist`. |
+| `track.album` | string | yes | Example: `Album`. |
+| `track.stationName` | string | yes | Example: `Quick Mix`. |
+| `track.songDuration` | integer | yes | Seconds. Example: `215`. |
+| `track.songPlayed` | integer | yes | Seconds. Example: `42`. |
+| `track.rating` | integer | yes | 1 when loved. Example: `0`. |
+| `track.coverArt` | string | yes | Image URL |
+| `track.detailUrl` | string | yes | The song's Pandora page |
+| `lastUpdated` | integer | yes | The last post, or when the backend started |
+| `songStartTime` | integer, nullable | yes | When the current song started, or null before the first |
+| `pauseStartTime` | integer, nullable | yes | When the current pause began, or null when not paused |
+| `totalPausedMs` | integer | yes | Milliseconds paused during the current song, not counting a pause still going |
+
+### PianobarMode
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | A station mode, as Pianobar's mode menu lists it |
+| `id` | integer | yes | For `POST /api/pianobar/mode`. Example: `2`. |
+| `name` | string | yes | Example: `Crowd Faves`. |
+| `description` | string | yes | Example: `What the mode plays`. |
+| `active` | boolean | yes | True for the station's current mode |
 
 ### ServiceStatus
 

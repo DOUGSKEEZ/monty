@@ -94,6 +94,41 @@
     "reviewed": "2026-12-09",
     "note": "200 spreads JukeboxService.saveTrack(), read: its only return is { status: 'saving', filename }; it throws (500) when the file already exists."
   },
+  "POST /api/pianobar/command": {
+    "fingerprint": "525a88a49d0b",
+    "reviewed": "2026-12-10",
+    "note": "PianobarCommandInterface.sendCommand('<command>') result, read: { success: false, message, command, skipped } when pianobar isn't running; { success, message, command, duration } when written or timed out; { success: false, message, error, command, duration } on a write error. retryOperation returns it unchanged and the inner function catches every error. The routes' fallback interface returns { success: false, error }. All fit PianobarCommandResult (only success required)."
+  },
+  "POST /api/pianobar/initialize": {
+    "fingerprint": "134c3090452a",
+    "reviewed": "2026-12-10",
+    "note": "PianobarCommandInterface.initialize() result, read: { success: true, message } or { success: false, message, error } (ensureFifo errors are caught); retryOperation returns it unchanged. The routes' fallback interface returns { success: false, error }. All fit PianobarCommandResult."
+  },
+  "POST /api/pianobar/love": {
+    "fingerprint": "e391a1c7a020",
+    "reviewed": "2026-12-10",
+    "note": "PianobarCommandInterface.sendCommand('+') result, read: { success: false, message, command, skipped } when pianobar isn't running; { success, message, command, duration } when written or timed out; { success: false, message, error, command, duration } on a write error. retryOperation returns it unchanged and the inner function catches every error. The routes' fallback interface returns { success: false, error }. All fit PianobarCommandResult (only success required)."
+  },
+  "POST /api/pianobar/next": {
+    "fingerprint": "d9a08bbb30c5",
+    "reviewed": "2026-12-10",
+    "note": "PianobarCommandInterface.sendCommand('n') result, read: { success: false, message, command, skipped } when pianobar isn't running; { success, message, command, duration } when written or timed out; { success: false, message, error, command, duration } on a write error. retryOperation returns it unchanged and the inner function catches every error. The routes' fallback interface returns { success: false, error }. All fit PianobarCommandResult (only success required)."
+  },
+  "POST /api/pianobar/pause": {
+    "fingerprint": "f617266235ae",
+    "reviewed": "2026-12-10",
+    "note": "PianobarCommandInterface.sendCommand('S') result, read: { success: false, message, command, skipped } when pianobar isn't running; { success, message, command, duration } when written or timed out; { success: false, message, error, command, duration } on a write error. retryOperation returns it unchanged and the inner function catches every error. The routes' fallback interface returns { success: false, error }. All fit PianobarCommandResult (only success required)."
+  },
+  "POST /api/pianobar/play": {
+    "fingerprint": "0fa5f753df8a",
+    "reviewed": "2026-12-10",
+    "note": "PianobarCommandInterface.sendCommand('P') result, read: { success: false, message, command, skipped } when pianobar isn't running; { success, message, command, duration } when written or timed out; { success: false, message, error, command, duration } on a write error. retryOperation returns it unchanged and the inner function catches every error. The routes' fallback interface returns { success: false, error }. All fit PianobarCommandResult (only success required)."
+  },
+  "POST /api/pianobar/select-station": {
+    "fingerprint": "f72fbb4ac8ed",
+    "reviewed": "2026-12-10",
+    "note": "PianobarCommandInterface.sendCommand('s<stationId>') result, read: { success: false, message, command, skipped } when pianobar isn't running; { success, message, command, duration } when written or timed out; { success: false, message, error, command, duration } on a write error. retryOperation returns it unchanged and the inner function catches every error. The routes' fallback interface returns { success: false, error }. All fit PianobarCommandResult (only success required)."
+  },
   "POST /api/scheduler/calibrate-ridge": {
     "fingerprint": "ef993796961d",
     "reviewed": "2026-12-09",

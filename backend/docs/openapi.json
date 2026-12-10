@@ -41,7 +41,7 @@
     },
     {
       "name": "Pianobar",
-      "description": "Music playback via Pianobar (Pandora)"
+      "description": "Pandora music through Pianobar. The backend controls Pianobar by writing keys to its control pipe (`~/.config/pianobar/ctl`), and Pianobar's event hook reports songs and stations back. Live updates come over a WebSocket at `/api/pianobar/ws`, shared with the Jukebox. On connect the server sends the current `status` and `bluetooth` link state, then pushes Pianobar's `status`, `song`, `love`, `stations` and `history` messages, `bluetooth` link changes, the Jukebox's `song`, `playback-progress`, `queue-updated`, `save-complete` and `save-failed`, `source-killed` when one player stops the other, and a `ping` keepalive. A client may send `ping` (answered with `pong`), and `subscribe-progress` or `unsubscribe-progress` for the Jukebox's progress."
     },
     {
       "name": "Jukebox",
@@ -2427,14 +2427,16 @@
     "/api/pianobar/initialize": {
       "post": {
         "tags": ["Pianobar"],
-        "summary": "Initialize Pianobar",
-        "description": "Initialize Pianobar music service",
+        "summary": "Create the control pipe",
+        "description": "Makes sure Pianobar's control pipe (`~/.config/pianobar/ctl`) exists, creating it, or replacing a file that isn't a pipe. Doesn't start Pianobar.",
         "responses": {
           "200": {
-            "description": "Pianobar initialized"
+            "description": "Done, or not: check `success`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PianobarCommandResult" } } }
           },
           "500": {
-            "description": "Initialization failed"
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2443,20 +2445,47 @@
       "get": {
         "tags": ["Pianobar"],
         "summary": "Get Pianobar status",
-        "description": "Get current Pianobar process status with stale cache detection",
+        "description": "Checks for a pianobar process and reads the status file (`data/cache/pianobar_status.json`). If the file says running but no process exists, this call rewrites the file as stopped and answers with `fromCache: false`. Always answers 200: on an error it reports stopped, with `error`.",
         "parameters": [
           {
             "name": "silent",
             "in": "query",
-            "schema": {
-              "type": "string",
-              "enum": ["true", "false"]
-            }
+            "description": "`true` quiets most of this call's log lines",
+            "schema": { "type": "string" }
           }
         ],
         "responses": {
           "200": {
-            "description": "Pianobar status"
+            "description": "Status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "description": "The status file's fields, corrected by the process check",
+                      "required": ["status", "isPianobarRunning", "fromCache"],
+                      "properties": {
+                        "status": { "type": "string", "enum": ["playing", "paused", "stopped"] },
+                        "isPianobarRunning": { "type": "boolean", "description": "Whether a pianobar process exists now" },
+                        "isPlaying": { "type": "boolean", "description": "True only while the process exists and the file says playing. Absent if the file has no `isPlaying` and the process exists" },
+                        "fromCache": { "type": "boolean", "description": "False only when this call found the file stale and rewrote it" },
+                        "updateTime": { "type": "integer", "description": "The time of this answer, in milliseconds since the epoch. Absent after an error" },
+                        "startTime": { "type": "integer", "description": "When `POST /api/pianobar/start` last ran (ms)" },
+                        "stopTime": { "type": "integer", "description": "When Pianobar was stopped, or a stale file corrected (ms)" },
+                        "killTime": { "type": "integer", "description": "When `POST /api/pianobar/kill` last ran (ms)" },
+                        "note": { "type": "string", "description": "Why the file was last rewritten, after a correction or a kill" },
+                        "corrected": { "type": "boolean", "description": "Set when the WebSocket service corrected a stale file" },
+                        "error": { "type": "string", "description": "From a stop that failed, or from this call" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2510,10 +2539,61 @@
       "get": {
         "tags": ["Pianobar"],
         "summary": "Get Pianobar state",
-        "description": "Get combined Pianobar state including current song and playback status",
+        "description": "Player status from the status file (no process check) and the current song from `GET /api/pianobar/sync-state`, in one object. Always answers 200: on an error it returns stopped defaults, with `version: 0` and `error`.",
         "responses": {
           "200": {
-            "description": "Pianobar state"
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["version", "timestamp", "player", "currentSong", "stations"],
+                      "properties": {
+                        "version": { "type": "integer", "description": "1, or 0 after an error", "example": 1 },
+                        "timestamp": { "type": "integer", "description": "The time of this answer (ms)" },
+                        "player": {
+                          "type": "object",
+                          "required": ["isRunning", "isPlaying", "status"],
+                          "properties": {
+                            "isRunning": { "type": "boolean" },
+                            "isPlaying": { "type": "boolean" },
+                            "status": { "type": "string", "enum": ["playing", "paused", "stopped"] }
+                          }
+                        },
+                        "currentSong": {
+                          "type": "object",
+                          "description": "Empty strings and zeros come back as null",
+                          "required": ["title", "artist", "album", "stationName", "songDuration", "songPlayed", "rating", "coverArt", "detailUrl"],
+                          "properties": {
+                            "title": { "type": "string", "nullable": true },
+                            "artist": { "type": "string", "nullable": true },
+                            "album": { "type": "string", "nullable": true },
+                            "stationName": { "type": "string", "nullable": true },
+                            "songDuration": { "type": "integer", "nullable": true, "description": "Seconds" },
+                            "songPlayed": { "type": "integer", "nullable": true, "description": "Seconds" },
+                            "rating": { "type": "integer", "nullable": true, "description": "1 when loved" },
+                            "coverArt": { "type": "string", "nullable": true, "description": "Image URL" },
+                            "detailUrl": { "type": "string", "nullable": true, "description": "The song's Pandora page" }
+                          }
+                        },
+                        "stations": {
+                          "type": "array",
+                          "description": "Always empty: use `GET /api/pianobar/stations`",
+                          "maxItems": 0,
+                          "items": { "type": "string" }
+                        },
+                        "error": { "type": "string", "description": "Only after an error" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2522,13 +2602,27 @@
       "post": {
         "tags": ["Pianobar"],
         "summary": "Start Pianobar",
-        "description": "Start Pianobar process",
+        "description": "Stops the Jukebox if it's the active player (through the AudioBroker), starts pianobar unless a pianobar process is already running, and marks the status file playing. It doesn't wait to see Pianobar start. While a start runs, and for 3 seconds after, another call does nothing and answers `Pianobar start already in progress`.",
         "responses": {
           "200": {
-            "description": "Pianobar started"
+            "description": "Started, or a start was already in progress",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "isPlaying"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Pianobar started successfully" },
+                    "isPlaying": { "type": "boolean", "example": true }
+                  }
+                }
+              }
+            }
           },
           "500": {
-            "description": "Start failed"
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2537,10 +2631,28 @@
       "post": {
         "tags": ["Pianobar"],
         "summary": "Stop Pianobar",
-        "description": "Stop Pianobar process gracefully",
+        "description": "Writes `q` (quit) to the control pipe, releases the AudioBroker and marks the status file stopped. Always answers `success: true`: `commandResult` says whether the quit was sent.",
         "responses": {
           "200": {
-            "description": "Pianobar stopped"
+            "description": "Stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "isPlaying", "commandResult"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Pianobar stopped successfully" },
+                    "isPlaying": { "type": "boolean", "example": false },
+                    "commandResult": { "$ref": "#/components/schemas/PianobarCommandResult" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2548,11 +2660,16 @@
     "/api/pianobar/play": {
       "post": {
         "tags": ["Pianobar"],
-        "summary": "Play/Resume music",
-        "description": "Play or resume music playback",
+        "summary": "Resume playback",
+        "description": "Writes `P` (resume) to the control pipe. If it was sent, marks the status file playing and ends the pause timing kept for `GET /api/pianobar/sync-state`.",
         "responses": {
           "200": {
-            "description": "Playback started/resumed"
+            "description": "Sent, or not: check `success`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PianobarCommandResult" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2560,11 +2677,16 @@
     "/api/pianobar/pause": {
       "post": {
         "tags": ["Pianobar"],
-        "summary": "Pause music",
-        "description": "Pause music playback",
+        "summary": "Pause playback",
+        "description": "Writes `S` (pause) to the control pipe. If it was sent, marks the status file paused and starts the pause timing kept for `GET /api/pianobar/sync-state`.",
         "responses": {
           "200": {
-            "description": "Playback paused"
+            "description": "Sent, or not: check `success`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PianobarCommandResult" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2572,11 +2694,16 @@
     "/api/pianobar/next": {
       "post": {
         "tags": ["Pianobar"],
-        "summary": "Skip to next song",
-        "description": "Skip to the next song",
+        "summary": "Skip to the next song",
+        "description": "Writes `n` to the control pipe.",
         "responses": {
           "200": {
-            "description": "Skipped to next song"
+            "description": "Sent, or not: check `success`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PianobarCommandResult" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2584,11 +2711,16 @@
     "/api/pianobar/love": {
       "post": {
         "tags": ["Pianobar"],
-        "summary": "Love current song",
-        "description": "Mark current song as loved (thumbs up)",
+        "summary": "Love the current song",
+        "description": "Writes `+` (thumbs up) to the control pipe.",
         "responses": {
           "200": {
-            "description": "Song loved"
+            "description": "Sent, or not: check `success`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PianobarCommandResult" } } }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
@@ -2596,11 +2728,44 @@
     "/api/pianobar/stations": {
       "get": {
         "tags": ["Pianobar"],
-        "summary": "Get station list",
-        "description": "Get list of available Pandora stations",
+        "summary": "Get the station list",
+        "description": "The station list Pianobar last reported, cached in `data/cache/pianobar_stations.json`. Until Pianobar has reported one, returns six made-up stations with `mock: true` and writes them to the cache. Always answers 200: on an error it returns the made-up list with a `message`.",
+        "parameters": [
+          {
+            "name": "silent",
+            "in": "query",
+            "description": "`true` skips the log line when the made-up list can't be written",
+            "schema": { "type": "string" }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Station list"
+            "description": "Stations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "object",
+                      "required": ["stations", "mock"],
+                      "properties": {
+                        "stations": {
+                          "type": "array",
+                          "description": "Station names, in Pianobar's order",
+                          "items": { "type": "string" },
+                          "example": ["Quick Mix", "Today's Hits", "Classic Rock"]
+                        },
+                        "mock": { "type": "boolean", "description": "True for the made-up list" }
+                      }
+                    },
+                    "message": { "type": "string", "description": "Only with the made-up list" }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -2608,158 +2773,20 @@
     "/api/pianobar/select-station": {
       "post": {
         "tags": ["Pianobar"],
-        "summary": "Select station",
-        "description": "Switch to a different Pandora station",
+        "summary": "Change station",
+        "description": "Writes `s` and the station's number to the control pipe.",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
+                "required": ["stationId"],
                 "properties": {
                   "stationId": {
                     "type": "string",
-                    "description": "Station ID to switch to"
-                  }
-                },
-                "required": ["stationId"]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Station selected"
-          }
-        }
-      }
-    },
-    "/api/pianobar/refresh-stations": {
-      "post": {
-        "tags": ["Pianobar"],
-        "summary": "Refresh station list",
-        "description": "Refresh the cached station list from Pandora",
-        "responses": {
-          "200": {
-            "description": "Stations refreshed"
-          }
-        }
-      }
-    },
-    "/api/pianobar/kill": {
-      "post": {
-        "tags": ["Pianobar"],
-        "summary": "Force kill Pianobar",
-        "description": "Force kill Pianobar process (emergency stop)",
-        "responses": {
-          "200": {
-            "description": "Pianobar killed"
-          }
-        }
-      }
-    },
-    "/api/pianobar/command": {
-      "post": {
-        "tags": ["Pianobar"],
-        "summary": "Send raw command",
-        "description": "Send a raw command to Pianobar FIFO",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "command": {
-                    "type": "string",
-                    "description": "Raw Pianobar command"
-                  }
-                },
-                "required": ["command"]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Command sent"
-          }
-        }
-      }
-    },
-    "/api/pianobar/health": {
-      "get": {
-        "tags": ["Pianobar"],
-        "summary": "Pianobar health check",
-        "description": "Get Pianobar service health status",
-        "responses": {
-          "200": {
-            "description": "Health status"
-          }
-        }
-      }
-    },
-    "/api/pianobar/debug-events": {
-      "get": {
-        "tags": ["Pianobar"],
-        "summary": "Get debug events",
-        "description": "Get recent Pianobar events for debugging",
-        "responses": {
-          "200": {
-            "description": "Debug events"
-          }
-        }
-      }
-    },
-    "/api/pianobar/current-track": {
-      "get": {
-        "tags": ["Pianobar"],
-        "summary": "Get current track",
-        "description": "Get currently playing track information",
-        "responses": {
-          "200": {
-            "description": "Current track info"
-          }
-        }
-      }
-    },
-    "/api/pianobar/debug-logs": {
-      "get": {
-        "tags": ["Pianobar"],
-        "summary": "Get debug logs",
-        "description": "Get recent Pianobar debug logs",
-        "responses": {
-          "200": {
-            "description": "Debug logs"
-          }
-        }
-      }
-    },
-    "/api/pianobar/sync-state": {
-      "get": {
-        "tags": ["Pianobar"],
-        "summary": "Get sync state",
-        "description": "Get synchronized state for cross-device consistency",
-        "responses": {
-          "200": {
-            "description": "Sync state"
-          }
-        }
-      },
-      "post": {
-        "tags": ["Pianobar"],
-        "summary": "Update sync state",
-        "description": "Update synchronized state from external device",
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "track": {
-                    "type": "object",
-                    "description": "Current track information"
+                    "description": "The station's number in Pianobar's list. The web page sends the station's position in `GET /api/pianobar/stations`, counting from 0, as a string; a JSON number works too",
+                    "example": "3"
                   }
                 }
               }
@@ -2768,28 +2795,328 @@
         },
         "responses": {
           "200": {
-            "description": "Sync state updated"
+            "description": "Sent, or not: check `success`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PianobarCommandResult" } } }
+          },
+          "400": {
+            "description": "`stationId` is missing or empty",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
           }
         }
       }
     },
-    "/api/pianobar/modes": {
-      "get": {
-        "tags": ["Pianobar"],
-        "summary": "Get available station modes",
-        "description": "Get available modes for current Pandora station",
-        "responses": {
-          "200": {
-            "description": "Available modes"
-          }
-        }
-      }
-    },
-    "/api/pianobar/mode": {
+    "/api/pianobar/refresh-stations": {
       "post": {
         "tags": ["Pianobar"],
-        "summary": "Set station mode",
-        "description": "Change station mode (e.g., Artist Only Radio, Song Radio, etc.)",
+        "summary": "Re-read the station list",
+        "description": "Re-reads the cached station list; doesn't contact Pandora. The WebSocket service updates the cache whenever Pianobar reports its stations.",
+        "responses": {
+          "200": {
+            "description": "Read, or no cache file yet (`success: false`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "data"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Stations refreshed from cache" },
+                    "data": {
+                      "type": "object",
+                      "required": ["stations", "count"],
+                      "properties": {
+                        "stations": { "type": "array", "items": { "type": "string" }, "example": ["Quick Mix", "Today's Hits"] },
+                        "lastUpdated": { "type": "string", "format": "date-time", "description": "When the list was cached. Absent for the made-up list" },
+                        "count": { "type": "integer", "example": 2 }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The cache file couldn't be read",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/pianobar/kill": {
+      "post": {
+        "tags": ["Pianobar"],
+        "summary": "Force-kill Pianobar",
+        "description": "Sends SIGKILL to every pianobar process and marks the status file stopped. For when `POST /api/pianobar/stop` doesn't work.",
+        "responses": {
+          "200": {
+            "description": "Killed, or none were running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "pidsKilled", "processesFound"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Successfully force-killed 1 pianobar process(es)" },
+                    "pidsKilled": { "type": "array", "description": "Process ids, as strings", "items": { "type": "string" }, "example": ["12345"] },
+                    "processesFound": { "type": "integer", "example": 1 },
+                    "errors": { "type": "array", "description": "Only when a kill failed", "items": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
+          }
+        }
+      }
+    },
+    "/api/pianobar/command": {
+      "post": {
+        "tags": ["Pianobar"],
+        "summary": "Send a raw command",
+        "description": "Writes `command` and a newline to the control pipe, as if typed at Pianobar's keyboard.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["command"],
+                "properties": {
+                  "command": { "type": "string", "description": "Pianobar keys, such as `n` to skip the song", "example": "n" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Sent, or not: check `success`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PianobarCommandResult" } } }
+          },
+          "400": {
+            "description": "`command` is missing or empty",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/pianobar/health": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "Check the control pipe",
+        "description": "Checks that Pianobar's control pipe exists and is a pipe. Doesn't check whether Pianobar is running. Always answers 200.",
+        "responses": {
+          "200": {
+            "description": "Health",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status", "message", "details"],
+                  "properties": {
+                    "status": { "type": "string", "enum": ["ok", "warning"] },
+                    "message": { "type": "string", "example": "Pianobar interface ready" },
+                    "details": {
+                      "type": "object",
+                      "description": "After an error, only `lastUpdated`",
+                      "required": ["lastUpdated"],
+                      "properties": {
+                        "fifoExists": { "type": "boolean" },
+                        "isFifo": { "type": "boolean" },
+                        "fifoPath": { "type": "string", "example": "/home/monty/.config/pianobar/ctl" },
+                        "commandInterfaceCreated": { "type": "boolean", "description": "Whether a route has used the command interface since the backend started" },
+                        "lastUpdated": { "type": "integer", "description": "The time of this answer (ms)" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pianobar/debug-events": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "List event files",
+        "description": "Lists Pianobar's event directory (`~/.config/pianobar/event_data`). The WebSocket service deletes each event file once it has handled it, so this is usually empty.",
+        "responses": {
+          "200": {
+            "description": "Event files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["eventDir", "totalFiles", "recentFiles", "error", "timestamp"],
+                  "properties": {
+                    "eventDir": { "type": "string", "example": "/home/monty/.config/pianobar/event_data" },
+                    "totalFiles": { "type": "integer" },
+                    "recentFiles": {
+                      "type": "array",
+                      "description": "The last 10 files the directory listing returns",
+                      "items": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {
+                          "name": { "type": "string", "example": "songstart-1765300000000.json" },
+                          "size": { "type": "integer", "description": "Bytes" },
+                          "mtime": { "type": "string", "format": "date-time" },
+                          "age": { "type": "integer", "description": "Milliseconds since it was written" },
+                          "error": { "type": "string", "description": "Instead of the other fields, when the file couldn't be read" }
+                        }
+                      }
+                    },
+                    "error": { "type": "string", "nullable": true, "description": "Why the directory couldn't be read, or null" },
+                    "timestamp": { "type": "integer", "description": "The time of this answer (ms)" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/pianobar/current-track": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "Read the newest song event",
+        "description": "Reads the newest `songstart` event file and works out how far into the song it is from the file's time, without counting pauses. The WebSocket service deletes event files once handled, so this normally finds none and answers `success: false`. `GET /api/pianobar/sync-state` has the current song.",
+        "responses": {
+          "200": {
+            "description": "The song, or none found (`success: false`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string", "example": "No recent song events found" },
+                    "track": {
+                      "type": "object",
+                      "required": ["title", "artist", "album", "stationName", "songDuration", "songPlayed", "rating", "coverArt", "detailUrl", "eventTimestamp", "calculatedAt"],
+                      "properties": {
+                        "title": { "type": "string" },
+                        "artist": { "type": "string" },
+                        "album": { "type": "string" },
+                        "stationName": { "type": "string" },
+                        "songDuration": { "type": "integer", "description": "Seconds" },
+                        "songPlayed": { "type": "integer", "description": "Seconds since the event, up to `songDuration`" },
+                        "rating": { "type": "integer", "description": "1 when loved" },
+                        "coverArt": { "type": "string", "description": "Image URL" },
+                        "detailUrl": { "type": "string", "description": "The song's Pandora page" },
+                        "eventTimestamp": { "type": "integer", "description": "From the event file's name (ms)" },
+                        "calculatedAt": { "type": "integer", "description": "The time of this answer (ms)" }
+                      }
+                    },
+                    "debug": {
+                      "type": "object",
+                      "required": ["elapsedMs", "elapsedSeconds", "songStartTime"],
+                      "properties": {
+                        "elapsedMs": { "type": "integer" },
+                        "elapsedSeconds": { "type": "integer" },
+                        "songStartTime": { "type": "string", "format": "date-time" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The event directory or the newest event file couldn't be read",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/pianobar/debug-logs": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "Read Pianobar's logs",
+        "description": "The last 1,000 characters of Pianobar's output log (`/tmp/pianobar_stdout.log`) and error log (`/tmp/pianobar_stderr.log`), and the pianobar process ids. A log that can't be read holds the read error instead.",
+        "responses": {
+          "200": {
+            "description": "Logs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "logs", "timestamp"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "logs": {
+                      "type": "object",
+                      "required": ["stdout", "stderr", "isRunning", "pids"],
+                      "properties": {
+                        "stdout": { "type": "string" },
+                        "stderr": { "type": "string" },
+                        "isRunning": { "type": "boolean" },
+                        "pids": { "type": "array", "description": "Process ids, as strings", "items": { "type": "string" } }
+                      }
+                    },
+                    "timestamp": { "type": "string", "format": "date-time" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/pianobar/sync-state": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "Get the song and play timing",
+        "description": "The current song and play timing the backend keeps in memory. The WebSocket service posts to it when a song starts and on each pause and resume. `track.songPlayed` is worked out on each call, leaving out paused time. Empty after a backend restart until the next song starts.",
+        "responses": {
+          "200": {
+            "description": "State",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "state", "timestamp"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "state": { "$ref": "#/components/schemas/PianobarSyncState" },
+                    "timestamp": { "type": "integer", "description": "The time of this answer (ms)" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Pianobar"],
+        "summary": "Update the song and play timing",
+        "description": "Used by the WebSocket service. Fields in `shared` and `track` are merged into the stored state as sent, so a field not listed here is stored and returned too. A new `track.title` restarts the song clock.",
         "requestBody": {
           "required": true,
           "content": {
@@ -2797,19 +3124,179 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "modeId": {
-                    "type": "string",
-                    "description": "Mode ID to switch to"
-                  }
-                },
-                "required": ["modeId"]
+                  "shared": {
+                    "type": "object",
+                    "properties": {
+                      "isRunning": { "type": "boolean" },
+                      "isPlaying": { "type": "boolean", "description": "Turning true with a song known and no song clock running starts the clock" },
+                      "currentStation": { "type": "string" },
+                      "bluetoothConnected": { "type": "boolean" }
+                    }
+                  },
+                  "track": {
+                    "type": "object",
+                    "properties": {
+                      "title": { "type": "string" },
+                      "artist": { "type": "string" },
+                      "album": { "type": "string" },
+                      "stationName": { "type": "string" },
+                      "songDuration": { "type": "integer", "description": "Seconds" },
+                      "songPlayed": { "type": "integer", "description": "Seconds" },
+                      "rating": { "type": "integer" },
+                      "coverArt": { "type": "string" },
+                      "detailUrl": { "type": "string" }
+                    }
+                  },
+                  "pauseAction": { "type": "string", "enum": ["pause", "resume"], "description": "Starts a pause, or ends one and adds it to `totalPausedMs`" }
+                }
               }
             }
           }
         },
         "responses": {
           "200": {
-            "description": "Mode changed"
+            "description": "Updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "state", "timestamp"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "state": { "$ref": "#/components/schemas/PianobarSyncState" },
+                    "timestamp": { "type": "integer", "description": "Same as `state.lastUpdated`" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The request had no JSON body, or an unexpected error",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/pianobar/modes": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "Get the station's modes",
+        "description": "Asks Pianobar for the current station's modes: writes `=m` to the control pipe, waits 1.5 seconds, writes `i` to close the menu, then reads the list from Pianobar's output log. Pianobar's mode menu is open meanwhile. When the Pianobar service doesn't see Pianobar running, answers `success: false` without writing anything.",
+        "responses": {
+          "200": {
+            "description": "The modes, or not (`success: false` with a `message`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "modes", "activeMode", "stationId", "stationName"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string", "description": "Only when `success` is false", "example": "Pianobar is not running" },
+                    "modes": { "type": "array", "items": { "$ref": "#/components/schemas/PianobarMode" } },
+                    "activeMode": { "allOf": [{ "$ref": "#/components/schemas/PianobarMode" }], "nullable": true },
+                    "stationId": { "type": "string", "nullable": true, "description": "Pandora's id for the station, from the log", "example": "1234567890" },
+                    "stationName": { "type": "string", "nullable": true, "example": "Quick Mix" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The Pianobar service isn't available, or an unexpected error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message", "modes", "activeMode", "stationId", "stationName"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": false },
+                    "message": { "type": "string", "example": "Error fetching station modes" },
+                    "error": { "type": "string", "description": "Only after an unexpected error" },
+                    "modes": { "type": "array", "description": "Always empty", "maxItems": 0, "items": { "$ref": "#/components/schemas/PianobarMode" } },
+                    "activeMode": { "allOf": [{ "$ref": "#/components/schemas/PianobarMode" }], "nullable": true, "description": "Always null" },
+                    "stationId": { "type": "string", "nullable": true, "description": "Always null" },
+                    "stationName": { "type": "string", "nullable": true, "description": "Always null" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pianobar/mode": {
+      "post": {
+        "tags": ["Pianobar"],
+        "summary": "Change the station's mode",
+        "description": "Writes `=m` and the mode's id to the control pipe, waits 2 seconds, then writes `i` to close any open menu. `success` means the command was written; the change isn't confirmed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["modeId"],
+                "properties": {
+                  "modeId": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 6,
+                    "description": "From `GET /api/pianobar/modes`. Must be a JSON number; outside 0 to 6 the answer is 200 with `success: false`",
+                    "example": 2
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Written, or refused (`success: false`): Pianobar isn't running or `modeId` is out of range",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "message": { "type": "string", "example": "Mode selected successfully" },
+                    "modeId": { "type": "integer", "description": "Only when `success` is true", "example": 2 }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`modeId` is missing or not a number",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": false },
+                    "message": { "type": "string", "example": "Missing or invalid modeId parameter" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The Pianobar service isn't available, the request had no JSON body, or an unexpected error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "message"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": false },
+                    "message": { "type": "string", "example": "Error selecting station mode" },
+                    "error": { "type": "string", "description": "Only after an unexpected error" }
+                  }
+                }
+              }
+            }
           }
         }
       }
@@ -4388,6 +4875,68 @@
         "properties": {
           "success": { "type": "boolean" },
           "keepConnected": { "type": "boolean" }
+        }
+      },
+      "PianobarCommandResult": {
+        "type": "object",
+        "description": "What happened to a command written to Pianobar's control pipe. When Pianobar isn't running nothing is written: `success` is false and `skipped` is true.",
+        "required": ["success"],
+        "properties": {
+          "success": { "type": "boolean" },
+          "message": { "type": "string", "example": "Command 'n' sent successfully" },
+          "command": { "type": "string", "description": "The command, without its newline", "example": "n" },
+          "duration": { "type": "integer", "description": "Milliseconds the write took" },
+          "skipped": { "type": "boolean", "description": "True when Pianobar wasn't running" },
+          "error": { "type": "string", "description": "What went wrong" }
+        }
+      },
+      "PianobarTrack": {
+        "type": "object",
+        "description": "A song as Pianobar's `songstart` event reports it. Missing text is an empty string and missing numbers are 0.",
+        "required": ["title", "artist", "album", "stationName", "songDuration", "songPlayed", "rating", "coverArt", "detailUrl"],
+        "properties": {
+          "title": { "type": "string", "example": "Song Title" },
+          "artist": { "type": "string", "example": "Artist" },
+          "album": { "type": "string", "example": "Album" },
+          "stationName": { "type": "string", "example": "Quick Mix" },
+          "songDuration": { "type": "integer", "description": "Seconds", "example": 215 },
+          "songPlayed": { "type": "integer", "description": "Seconds", "example": 42 },
+          "rating": { "type": "integer", "description": "1 when loved", "example": 0 },
+          "coverArt": { "type": "string", "description": "Image URL" },
+          "detailUrl": { "type": "string", "description": "The song's Pandora page" }
+        }
+      },
+      "PianobarSyncState": {
+        "type": "object",
+        "description": "The song and play timing the backend keeps in memory. All times are milliseconds since the epoch.",
+        "required": ["shared", "track", "lastUpdated", "songStartTime", "pauseStartTime", "totalPausedMs"],
+        "properties": {
+          "shared": {
+            "type": "object",
+            "required": ["isRunning", "isPlaying", "currentStation", "bluetoothConnected"],
+            "properties": {
+              "isRunning": { "type": "boolean" },
+              "isPlaying": { "type": "boolean" },
+              "currentStation": { "type": "string", "description": "Nothing posts this today, so it stays empty" },
+              "bluetoothConnected": { "type": "boolean", "description": "Nothing posts this today, so it stays false" }
+            }
+          },
+          "track": { "$ref": "#/components/schemas/PianobarTrack" },
+          "lastUpdated": { "type": "integer", "description": "The last post, or when the backend started" },
+          "songStartTime": { "type": "integer", "nullable": true, "description": "When the current song started, or null before the first" },
+          "pauseStartTime": { "type": "integer", "nullable": true, "description": "When the current pause began, or null when not paused" },
+          "totalPausedMs": { "type": "integer", "description": "Milliseconds paused during the current song, not counting a pause still going" }
+        }
+      },
+      "PianobarMode": {
+        "type": "object",
+        "description": "A station mode, as Pianobar's mode menu lists it",
+        "required": ["id", "name", "description", "active"],
+        "properties": {
+          "id": { "type": "integer", "description": "For `POST /api/pianobar/mode`", "example": 2 },
+          "name": { "type": "string", "example": "Crowd Faves" },
+          "description": { "type": "string", "example": "What the mode plays" },
+          "active": { "type": "boolean", "description": "True for the station's current mode" }
         }
       },
       "ServiceStatus": {

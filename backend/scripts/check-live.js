@@ -170,8 +170,20 @@ const PLAN = {
   'GET /api/bluetooth/keep-connected': { calls: [{}] },
   'GET /api/bluetooth/link-health': { calls: [{}] },
 
-  // ---- Pianobar (the rest come in a later commit) ----
+  // ---- Pianobar ---- (these only read files, pgrep and the in-memory sync state; status rewrites a
+  // stale status file as stopped, the same correction the WebSocket service makes on connect)
+  'GET /api/pianobar/status': { calls: [{}, { query: { silent: 'true' } }] },
   'GET /api/pianobar/history': { calls: [{}] },
+  'GET /api/pianobar/state': { calls: [{}] },
+  'GET /api/pianobar/stations': { calls: [{}, { query: { silent: 'true' } }] },
+  'GET /api/pianobar/health': { calls: [{}] },
+  'GET /api/pianobar/debug-events': { calls: [{}] },
+  'GET /api/pianobar/current-track': { calls: [{}] },
+  'GET /api/pianobar/debug-logs': { calls: [{}] },
+  'GET /api/pianobar/sync-state': { calls: [{}] },
+  'GET /api/pianobar/modes': {
+    skip: 'writes =m and i to the control pipe while Pianobar runs (opens its mode menu); shape read from PianobarService getStationModes and _parseModesFromLog, 2026-12-10',
+  },
 
   // ---- System ----
   'GET /api/system/timezone': { calls: [{}] },

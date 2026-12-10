@@ -121,6 +121,16 @@ test('every schema in the real spec converts and compiles', () => {
   assert.ok(n > 0);
 });
 
+test('each PLAN entry either lists calls or says why it is not called', () => {
+  for (const [key, plan] of Object.entries(live.PLAN)) {
+    assert.match(key, /^GET \/\S+$/, key);
+    const calls = Array.isArray(plan.calls) && plan.calls.length > 0;
+    const skip = typeof plan.skip === 'string' && plan.skip.trim().length > 0;
+    assert.ok(calls !== skip, `${key} must have calls or a skip reason, not both or neither`);
+    assert.deepEqual(Object.keys(plan).filter(k => k !== 'calls' && k !== 'skip'), [], key);
+  }
+});
+
 test('the check fails on a deliberately wrong /api/health response', () => {
   const op = realSpec.paths['/api/health'].get;
   const good = { status: 'ok', message: 'm', time: '2026-12-09T10:00:00.000Z', uptime: 1.5,
