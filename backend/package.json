@@ -14,7 +14,8 @@
     "simple-pianobar": "HOST=0.0.0.0 node simple-pianobar-server.js",
     "fifo-test": "node direct-fifo-test.js",
     "pianobar": "HOST=0.0.0.0 node direct-pianobar-server.js",
-    "lint": "eslint src/**/*.js"
+    "lint": "eslint src/**/*.js",
+    "docs:check": "node scripts/check-openapi.js"
   },
   "keywords": [
     "home-automation",

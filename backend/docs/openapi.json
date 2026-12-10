@@ -44,6 +44,14 @@
       "description": "Music playback via Pianobar (Pandora)"
     },
     {
+      "name": "Jukebox",
+      "description": "YouTube and local-library playback through mpv, with a saved-song library and a play queue"
+    },
+    {
+      "name": "Cameras",
+      "description": "Read-only access to the camera system: cameras, health, battery, events, clips and recordings"
+    },
+    {
       "name": "State",
       "description": "Application state persistence"
     },
@@ -61,12 +69,12 @@
       "get": {
         "tags": ["Health"],
         "summary": "Health check endpoint",
-        "description": "Get overall system health status including service registry health checks",
+        "description": "Overall backend health. Every call re-checks all registered services; `full=true` also returns each service's detail.",
         "parameters": [
           {
             "name": "full",
             "in": "query",
-            "description": "Perform full health check of all services",
+            "description": "`true` adds the `services` object to the response. Services are checked on every call either way.",
             "schema": {
               "type": "string",
               "enum": ["true", "false"]
@@ -83,14 +91,66 @@
                   "properties": {
                     "status": {
                       "type": "string",
-                      "enum": ["ok", "degraded", "error"]
+                      "enum": ["ok", "warning", "degraded", "critical"],
+                      "description": "Checked in this order: `critical` if a core service is in error; `warning` if a core service is in warning; `degraded` if any other service is in error; `warning` if any other service is in warning; otherwise `ok`."
                     },
-                    "services": {
-                      "type": "object"
+                    "message": {
+                      "type": "string",
+                      "example": "Monty server is running normally"
                     },
-                    "timestamp": {
+                    "time": {
                       "type": "string",
                       "format": "date-time"
+                    },
+                    "uptime": {
+                      "type": "number",
+                      "description": "Backend process uptime in seconds"
+                    },
+                    "memory": {
+                      "type": "object",
+                      "description": "Node.js process.memoryUsage(), in bytes",
+                      "properties": {
+                        "rss": { "type": "integer" },
+                        "heapTotal": { "type": "integer" },
+                        "heapUsed": { "type": "integer" },
+                        "external": { "type": "integer" },
+                        "arrayBuffers": { "type": "integer" }
+                      }
+                    },
+                    "env": {
+                      "type": "string",
+                      "example": "production"
+                    },
+                    "components": {
+                      "type": "object",
+                      "properties": {
+                        "config": { "type": "string", "enum": ["ok", "error"] },
+                        "services": {
+                          "type": "string",
+                          "enum": ["ok", "warning", "degraded", "critical"],
+                          "description": "Same value as the top-level `status`"
+                        }
+                      }
+                    },
+                    "services": {
+                      "type": "object",
+                      "description": "Only when `full=true`. Keyed by service name.",
+                      "additionalProperties": {
+                        "allOf": [
+                          { "$ref": "#/components/schemas/ServiceStatus" },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "lastStatusChange": { "type": "string", "format": "date-time" },
+                              "lastError": {
+                                "type": "string",
+                                "nullable": true,
+                                "description": "Message from the service's last warning or error"
+                              }
+                            }
+                          }
+                        ]
+                      }
                     }
                   }
                 }
@@ -1820,10 +1880,37 @@
       "get": {
         "tags": ["Health"],
         "summary": "Get service debug info",
-        "description": "Get debug information about all registered services",
+        "description": "Every registered service and its current status, keyed by service name. An external uptime monitor (Gatus) reads this endpoint and expects `ready` for healthy services.",
         "responses": {
           "200": {
-            "description": "Service debug information"
+            "description": "Service debug information",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": { "$ref": "#/components/schemas/ServiceStatus" }
+                },
+                "example": {
+                  "WeatherService": {
+                    "status": "ready",
+                    "metrics": { "successCount": 120, "errorCount": 0, "avgResponseTime": 10, "lastResponseTime": 9 },
+                    "isCore": false,
+                    "uptime": 86400
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": { "error": { "type": "string" } }
+                }
+              }
+            }
           }
         }
       }
@@ -1881,6 +1968,30 @@
           },
           "details": {
             "type": "string"
+          }
+        }
+      },
+      "ServiceStatus": {
+        "type": "object",
+        "description": "One service in the backend's service registry",
+        "properties": {
+          "status": {
+            "type": "string",
+            "example": "ready",
+            "description": "`pending` until the service starts, then normally `ready`, `warning` or `error`. A service's own health check can pass through another value, such as `degraded` or `unknown`. `ok` is never reported: the registry turns it into `ready`."
+          },
+          "isCore": {
+            "type": "boolean",
+            "description": "Core services decide the overall status in /api/health"
+          },
+          "uptime": {
+            "type": "number",
+            "description": "Seconds the service has been running, updated each time it reports `ready`"
+          },
+          "metrics": {
+            "type": "object",
+            "description": "Health-check counters (successCount, errorCount, avgResponseTime and lastResponseTime in ms), plus any metrics the service adds itself",
+            "additionalProperties": true
           }
         }
       }
