@@ -584,7 +584,7 @@
           {
             "name": "date",
             "in": "query",
-            "description": "Without it, today. A YYYY-MM-DD date is read as midnight UTC, so west of UTC (as at the house) this returns the day before",
+            "description": "Without it, today. A YYYY-MM-DD date is that day at the house; any other string is parsed by JavaScript's Date (a full timestamp gives the house's day at that instant)",
             "schema": { "type": "string" },
             "example": "2026-06-21"
           }

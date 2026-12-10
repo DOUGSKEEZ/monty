@@ -931,7 +931,7 @@ From sunrise-sunset.org for the house's coordinates, cached for 24 hours in `dat
 
 | Name | In | Type | Required | Description |
 | --- | --- | --- | --- | --- |
-| `date` | query | string | no | Without it, today. A YYYY-MM-DD date is read as midnight UTC, so west of UTC (as at the house) this returns the day before Example: `2026-06-21`. |
+| `date` | query | string | no | Without it, today. A YYYY-MM-DD date is that day at the house; any other string is parsed by JavaScript's Date (a full timestamp gives the house's day at that instant) Example: `2026-06-21`. |
 
 **Responses**
 

@@ -75,9 +75,9 @@
     "note": "Pipes OpenWeatherMap's tile response to res after setting Content-Type image/png, Cache-Control public max-age=600 and Access-Control-Allow-Origin *. The upstream status isn't forwarded, so the answer is 200 image/png whatever OpenWeatherMap sent. JSON errors come before any header: 500 with no API key, 400 for a bad layer or zoom, 500 on a request error or the 10 s timeout. docs:live checks the 200 image/png and both 400s."
   },
   "GET /api/weather/sun-times": {
-    "fingerprint": "ac9512d853ea",
+    "fingerprint": "79530f1148dc",
     "reviewed": "2026-12-10",
-    "note": "WeatherService.getSunriseSunsetTimes() returns { success: true, data } from the cache file (data plus cached_at and expires_at) or from a fresh fetch, and otherwise throws (retryOperation rethrows after 2 retries). So the route's res.status(500).json(result) branch is unreachable, and failures are the catch's { success: false, error }. docs:live checks a cache hit and the 400."
+    "note": "WeatherService.getSunriseSunsetTimes() returns { success: true, data } from the cache file (data plus cached_at and expires_at) or from a fresh fetch, and otherwise throws (retryOperation rethrows after 2 retries). So the route's res.status(500).json(result) branch is unreachable, and failures are the catch's { success: false, error }. A bare YYYY-MM-DD date is read as local noon, so the house's day is the one looked up (it used to be midnight UTC = the day before). docs:live checks a cache hit and the 400."
   },
   "GET /metrics": {
     "fingerprint": "e09dd91eff10",

@@ -70,8 +70,11 @@ router.get('/sun-times', async (req, res) => {
     
     // Check if a specific date was requested
     if (req.query.date) {
-      date = new Date(req.query.date);
-      
+      // A bare YYYY-MM-DD parses as midnight UTC, which is the evening before in Denver:
+      // read it as local noon so the service looks up the day that was asked for
+      const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(req.query.date);
+      date = new Date(dateOnly ? `${req.query.date}T12:00:00` : req.query.date);
+
       if (isNaN(date.getTime())) {
         return res.status(400).json({
           success: false,
