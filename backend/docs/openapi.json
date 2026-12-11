@@ -52,6 +52,10 @@
       "description": "Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages."
     },
     {
+      "name": "Plugs",
+      "description": "Shelly smart plugs on the home network (the LED trees): on/off, power draw, and switching. A plug with an `onScene` turns on when that scene runs, which Away skips. A plug with an `offTime` turns off at that time every day, Away or not. Plug addresses stay in the backend's private config."
+    },
+    {
       "name": "State",
       "description": "A small key-value store in `data/cache/app_state.json`. Nothing calls it today."
     },
@@ -5258,6 +5262,104 @@
           }
         }
       }
+    },
+    "/api/plugs": {
+      "get": {
+        "tags": ["Plugs"],
+        "summary": "List the smart plugs",
+        "description": "Every plug in the private `plugs` config, read live. A plug that doesn't answer within 2.5 s is listed with `reachable: false`, so one unplugged tree doesn't fail the list. An empty list means no plugs are configured.",
+        "responses": {
+          "200": {
+            "description": "The plugs",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "plugs"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "plugs": { "type": "array", "items": { "$ref": "#/components/schemas/Plug" } }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the plugs failed",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
+          }
+        }
+      }
+    },
+    "/api/plugs/{id}/on": {
+      "post": {
+        "tags": ["Plugs"],
+        "summary": "Turn a plug on",
+        "description": "Sends the plug its on command, then reads it back. Logged as `manual`. The answer's `watts` can lag a second behind the switch.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "The plug's id, from `GET /api/plugs`", "schema": { "type": "string" }, "example": "tree_1" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Switched on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "plug"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "plug": { "$ref": "#/components/schemas/Plug" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured plug has this id",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "502": {
+            "description": "The plug didn't answer (unplugged or off the network) or refused the command",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
+          }
+        }
+      }
+    },
+    "/api/plugs/{id}/off": {
+      "post": {
+        "tags": ["Plugs"],
+        "summary": "Turn a plug off",
+        "description": "Sends the plug its off command, then reads it back. Logged as `manual`. The answer's `watts` can lag a second behind the switch.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "description": "The plug's id, from `GET /api/plugs`", "schema": { "type": "string" }, "example": "tree_1" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Switched off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "plug"],
+                  "properties": {
+                    "success": { "type": "boolean" },
+                    "plug": { "$ref": "#/components/schemas/Plug" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No configured plug has this id",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "502": {
+            "description": "The plug didn't answer (unplugged or off the network) or refused the command",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorWithMessage" } } }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -6023,6 +6125,32 @@
               "lastResponseTime": { "type": "number", "nullable": true, "description": "Milliseconds; null until the first timed check" }
             },
             "additionalProperties": true
+          }
+        }
+      },
+      "Plug": {
+        "type": "object",
+        "description": "One smart plug as Monty just read it",
+        "required": ["id", "name", "group", "reachable", "on", "watts", "lastAction"],
+        "properties": {
+          "id": { "type": "string", "example": "tree_1" },
+          "name": { "type": "string", "example": "Tree 1" },
+          "group": { "type": "string", "nullable": true, "description": "Plugs with the same group share a row on the home page; null for a plug on its own", "example": "Trees" },
+          "reachable": { "type": "boolean", "description": "The plug answered within 2.5 s. False when it's unplugged or off the network" },
+          "on": { "type": "boolean", "nullable": true, "description": "Whether the outlet is on; null when the plug didn't answer" },
+          "watts": { "type": "number", "nullable": true, "description": "Power drawn now, from the plug's meter; null when it didn't answer. A few watts means the lights are lit", "example": 3.3 },
+          "lastAction": {
+            "type": "object",
+            "nullable": true,
+            "description": "The last on/off Monty sent this plug since the backend started; null if none",
+            "required": ["action", "by", "at", "ok", "error"],
+            "properties": {
+              "action": { "type": "string", "enum": ["on", "off"] },
+              "by": { "type": "string", "description": "Why: `manual` (this API), `<scene> scene`, or `HH:MM daily off`; `, retry` is added to a scheduled command's one retry", "example": "good night scene" },
+              "at": { "type": "string", "format": "date-time" },
+              "ok": { "type": "boolean" },
+              "error": { "type": "string", "nullable": true, "description": "Why it failed; null when ok" }
+            }
           }
         }
       }

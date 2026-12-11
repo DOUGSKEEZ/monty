@@ -19,6 +19,7 @@ const chokidar = require('chokidar');
 const logger = require('../utils/logger').getModuleLogger('scheduler-service');
 const SolarShadeTimes = require('./SolarShadeTimes');
 const OvercastGovernor = require('./OvercastGovernor');
+const plugService = require('./PlugService');
 
 class SchedulerService {
   constructor(configManager, retryHelper, circuitBreaker, serviceRegistry, serviceWatchdog, weatherService, timezoneManager, alarmNotificationService) {
@@ -628,6 +629,9 @@ class SchedulerService {
         logger.info(`Skipping scene '${sceneName}' - status is away`);
         return { success: false, reason: 'away_status' };
       }
+
+      // Smart plugs tied to this scene (the trees at good_night); fire-and-forget
+      plugService.runScene(sceneName);
 
       // Check if music should be started for this scene
       await this.handleSceneMusic(sceneName);

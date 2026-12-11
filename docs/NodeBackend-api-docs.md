@@ -26,6 +26,7 @@ Contact: Monty Home Automation
 - **Pianobar** (23 routes): Pandora music through Pianobar. The backend controls Pianobar by writing keys to its control pipe (`~/.config/pianobar/ctl`), and Pianobar's event hook reports songs and stations back. Live updates come over a WebSocket at `/api/pianobar/ws`, shared with the Jukebox. On connect the server sends the current `status` and `bluetooth` link state, then pushes Pianobar's `status`, `song`, `love`, `stations` and `history` messages, `bluetooth` link changes, the Jukebox's `song`, `playback-progress`, `queue-updated`, `save-complete` and `save-failed`, `source-killed` when one player stops the other, and a `ping` keepalive. A client may send `ping` (answered with `pong`), and `subscribe-progress` or `unsubscribe-progress` for the Jukebox's progress.
 - **Jukebox** (20 routes): YouTube and local-library playback through mpv, with a saved-song library and a play queue
 - **Cameras** (7 routes): Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages.
+- **Plugs** (3 routes): Shelly smart plugs on the home network (the LED trees): on/off, power draw, and switching. A plug with an `onScene` turns on when that scene runs, which Away skips. A plug with an `offTime` turns off at that time every day, Away or not. Plug addresses stay in the backend's private config.
 - **State** (3 routes): A small key-value store in `data/cache/app_state.json`. Nothing calls it today.
 - **Monitoring** (12 routes): Which metrics providers and alert platforms are set up, and ShadeCommander's health. Nothing in the frontend calls these routes.
 - **System** (2 routes): System information and settings
@@ -5515,6 +5516,182 @@ Frigate's HLS recording of one camera between two times, for hls.js. Start with 
 
 ---
 
+## Plugs
+
+Shelly smart plugs on the home network (the LED trees): on/off, power draw, and switching. A plug with an `onScene` turns on when that scene runs, which Away skips. A plug with an `offTime` turns off at that time every day, Away or not. Plug addresses stay in the backend's private config.
+
+### GET /api/plugs
+
+**List the smart plugs**
+
+Every plug in the private `plugs` config, read live. A plug that doesn't answer within 2.5 s is listed with `reachable: false`, so one unplugged tree doesn't fail the list. An empty list means no plugs are configured.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | The plugs |
+| 500 | Reading the plugs failed |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `plugs` | array | yes |  |
+| `plugs[]` | object · Plug |  | One smart plug as Monty just read it |
+| `plugs[].id` | string | yes | Example: `tree_1`. |
+| `plugs[].name` | string | yes | Example: `Tree 1`. |
+| `plugs[].group` | string, nullable | yes | Plugs with the same group share a row on the home page; null for a plug on its own. Example: `Trees`. |
+| `plugs[].reachable` | boolean | yes | The plug answered within 2.5 s. False when it's unplugged or off the network |
+| `plugs[].on` | boolean, nullable | yes | Whether the outlet is on; null when the plug didn't answer |
+| `plugs[].watts` | number, nullable | yes | Power drawn now, from the plug's meter; null when it didn't answer. A few watts means the lights are lit. Example: `3.3`. |
+| `plugs[].lastAction` | object, nullable | yes | The last on/off Monty sent this plug since the backend started; null if none |
+| `plugs[].lastAction.action` | string | yes | One of: `on`, `off`. |
+| `plugs[].lastAction.by` | string | yes | Why: `manual` (this API), `<scene> scene`, or `HH:MM daily off`; `, retry` is added to a scheduled command's one retry. Example: `good night scene`. |
+| `plugs[].lastAction.at` | string (date-time) | yes |  |
+| `plugs[].lastAction.ok` | boolean | yes |  |
+| `plugs[].lastAction.error` | string, nullable | yes | Why it failed; null when ok |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
+
+### POST /api/plugs/{id}/on
+
+**Turn a plug on**
+
+Sends the plug its on command, then reads it back. Logged as `manual`. The answer's `watts` can lag a second behind the switch.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The plug's id, from `GET /api/plugs` Example: `tree_1`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Switched on |
+| 404 | No configured plug has this id |
+| 502 | The plug didn't answer (unplugged or off the network) or refused the command |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `plug` | object · Plug | yes | One smart plug as Monty just read it |
+| `plug.id` | string | yes | Example: `tree_1`. |
+| `plug.name` | string | yes | Example: `Tree 1`. |
+| `plug.group` | string, nullable | yes | Plugs with the same group share a row on the home page; null for a plug on its own. Example: `Trees`. |
+| `plug.reachable` | boolean | yes | The plug answered within 2.5 s. False when it's unplugged or off the network |
+| `plug.on` | boolean, nullable | yes | Whether the outlet is on; null when the plug didn't answer |
+| `plug.watts` | number, nullable | yes | Power drawn now, from the plug's meter; null when it didn't answer. A few watts means the lights are lit. Example: `3.3`. |
+| `plug.lastAction` | object, nullable | yes | The last on/off Monty sent this plug since the backend started; null if none |
+| `plug.lastAction.action` | string | yes | One of: `on`, `off`. |
+| `plug.lastAction.by` | string | yes | Why: `manual` (this API), `<scene> scene`, or `HH:MM daily off`; `, retry` is added to a scheduled command's one retry. Example: `good night scene`. |
+| `plug.lastAction.at` | string (date-time) | yes |  |
+| `plug.lastAction.ok` | boolean | yes |  |
+| `plug.lastAction.error` | string, nullable | yes | Why it failed; null when ok |
+
+**404** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**502** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
+
+### POST /api/plugs/{id}/off
+
+**Turn a plug off**
+
+Sends the plug its off command, then reads it back. Logged as `manual`. The answer's `watts` can lag a second behind the switch.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes | The plug's id, from `GET /api/plugs` Example: `tree_1`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Switched off |
+| 404 | No configured plug has this id |
+| 502 | The plug didn't answer (unplugged or off the network) or refused the command |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes |  |
+| `plug` | object · Plug | yes | One smart plug as Monty just read it |
+| `plug.id` | string | yes | Example: `tree_1`. |
+| `plug.name` | string | yes | Example: `Tree 1`. |
+| `plug.group` | string, nullable | yes | Plugs with the same group share a row on the home page; null for a plug on its own. Example: `Trees`. |
+| `plug.reachable` | boolean | yes | The plug answered within 2.5 s. False when it's unplugged or off the network |
+| `plug.on` | boolean, nullable | yes | Whether the outlet is on; null when the plug didn't answer |
+| `plug.watts` | number, nullable | yes | Power drawn now, from the plug's meter; null when it didn't answer. A few watts means the lights are lit. Example: `3.3`. |
+| `plug.lastAction` | object, nullable | yes | The last on/off Monty sent this plug since the backend started; null if none |
+| `plug.lastAction.action` | string | yes | One of: `on`, `off`. |
+| `plug.lastAction.by` | string | yes | Why: `manual` (this API), `<scene> scene`, or `HH:MM daily off`; `, retry` is added to a scheduled command's one retry. Example: `good night scene`. |
+| `plug.lastAction.at` | string (date-time) | yes |  |
+| `plug.lastAction.ok` | boolean | yes |  |
+| `plug.lastAction.error` | string, nullable | yes | Why it failed; null when ok |
+
+**404** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**502** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorWithMessage |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `message` | string | yes | What was being attempted |
+| `error` | string | yes | What went wrong |
+
+---
+
 ## State
 
 A small key-value store in `data/cache/app_state.json`. Nothing calls it today.
@@ -7057,3 +7234,21 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 | `metrics.totalResponseTime` | number | yes | Milliseconds, summed over all health checks |
 | `metrics.avgResponseTime` | number, nullable | yes | Milliseconds. Can be null |
 | `metrics.lastResponseTime` | number, nullable | yes | Milliseconds; null until the first timed check |
+
+### Plug
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object |  | One smart plug as Monty just read it |
+| `id` | string | yes | Example: `tree_1`. |
+| `name` | string | yes | Example: `Tree 1`. |
+| `group` | string, nullable | yes | Plugs with the same group share a row on the home page; null for a plug on its own. Example: `Trees`. |
+| `reachable` | boolean | yes | The plug answered within 2.5 s. False when it's unplugged or off the network |
+| `on` | boolean, nullable | yes | Whether the outlet is on; null when the plug didn't answer |
+| `watts` | number, nullable | yes | Power drawn now, from the plug's meter; null when it didn't answer. A few watts means the lights are lit. Example: `3.3`. |
+| `lastAction` | object, nullable | yes | The last on/off Monty sent this plug since the backend started; null if none |
+| `lastAction.action` | string | yes | One of: `on`, `off`. |
+| `lastAction.by` | string | yes | Why: `manual` (this API), `<scene> scene`, or `HH:MM daily off`; `, retry` is added to a scheduled command's one retry. Example: `good night scene`. |
+| `lastAction.at` | string (date-time) | yes |  |
+| `lastAction.ok` | boolean | yes |  |
+| `lastAction.error` | string, nullable | yes | Why it failed; null when ok |

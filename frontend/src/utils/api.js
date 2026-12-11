@@ -934,5 +934,13 @@ export const camerasApi = {
   liveUrl: (camId) => `${API_BASE_URL.replace(/^http/, 'ws')}/cameras/ws?src=${encodeURIComponent(camId)}`,
 };
 
+// Smart plugs (the LED trees); see backend/src/routes/plugs.js
+export const plugsApi = {
+  /** Every configured plug: { id, name, reachable, on, watts, lastAction } */
+  list: () => fetchApi('/plugs', {}, true),
+  on: (id) => fetchApi(`/plugs/${encodeURIComponent(id)}/on`, { method: 'POST' }, true),
+  off: (id) => fetchApi(`/plugs/${encodeURIComponent(id)}/off`, { method: 'POST' }, true),
+};
+
 // Export fetchApi for direct usage
 export { fetchApi };

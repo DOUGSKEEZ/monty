@@ -72,5 +72,17 @@
         "frigate": false
       }
     ]
+  },
+  "plugs": {
+    "list": [
+      {
+        "id": "tree_1",
+        "name": "Tree 1",
+        "group": "Trees",
+        "host": "PLUG_IP",
+        "onScene": "good_night",
+        "offTime": "00:15"
+      }
+    ]
   }
 }

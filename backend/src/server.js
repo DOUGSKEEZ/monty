@@ -229,6 +229,7 @@ console.log('[DEBUG] systemRoutes imported');
 console.log('[DEBUG] About to require jukeboxRoutes...');
 const jukeboxRoutes = require('./routes/jukebox');
 const cameraRoutes = require('./routes/cameras');   // read-only proxy to the private camera stack (+ /api/cameras/ws)
+const plugRoutes = require('./routes/plugs');        // Shelly smart plugs (LED trees)
 console.log('[DEBUG] jukeboxRoutes imported');
 
 // API Routes
@@ -916,6 +917,7 @@ app.use('/api/bluetooth', bluetoothRoutes);
 app.use('/api/pianobar', pianobarRoutes);
 app.use('/api/jukebox', jukeboxRoutes);
 app.use('/api/cameras', cameraRoutes);
+app.use('/api/plugs', plugRoutes);
 app.use('/api/state', stateRoutes);
 app.use('/api/monitoring', monitoringRoutes);
 app.use('/api/system', systemRoutes);
@@ -1087,6 +1089,14 @@ try {
           console.log('[INIT] Starting TimeLogger for hourly clock chimes...');
           const timeLogger = require('./utils/TimeLogger');
           timeLogger.start();
+
+          // Smart plugs: each plug's daily off time (e.g. the trees at 00:15).
+          // Guarded on its own so a plug problem can't stop the scheduler below.
+          try {
+            require('./services/PlugService').startSchedule();
+          } catch (error) {
+            logger.logger.error(`Plug schedule failed to start: ${error.message}`);
+          }
           
           console.log('[INIT] Initializing SchedulerService after server startup...');
           const schedulerService = createSchedulerService();

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { useAppContext } from '../utils/AppContext';
 import { triggerShadeCommanderScene, checkShadeCommanderHealth, schedulerApi, jukeboxApi } from '../utils/api';
 import AnimatedWeatherIcon from '../components/AnimatedWeatherIcon';
+import PlugRemoteRows from '../components/PlugRemoteRows';
 
 // Detect if user is on iOS or Android
 const isIOS = () => {
@@ -1170,9 +1171,9 @@ function HomePage() {
               )}
             </div>
 
-            {/* Wake-on-LAN for Great Room Media PC */}
+            {/* House remote: Wake-on-LAN for the Great Room Media PC, then the smart plugs */}
             <div className="mt-6 pt-4 border-t border-gray-200 dark:border-gray-700">
-              <div className="grid grid-cols-[auto_1fr] items-center">
+              <div className="grid grid-cols-[auto_1fr] items-center gap-y-2">
                 <span className="text-sm font-medium text-gray-700 dark:text-gray-300">Great Room - Media PC</span>
                 <div className="flex justify-center">
                   <button
@@ -1197,6 +1198,7 @@ function HomePage() {
                     )}
                   </button>
                 </div>
+                <PlugRemoteRows />
               </div>
             </div>
           </div>

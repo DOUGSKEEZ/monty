@@ -236,6 +236,9 @@ const PLAN = {
   // ---- System ----
   'GET /api/system/timezone': { calls: [{}] },
 
+  // ---- Plugs ---- (reads each plug's state; switches nothing)
+  'GET /api/plugs': { calls: [{}] },
+
   // ---- Cameras ---- (camera ids come from /api/cameras at run time; media downloads stop at the headers)
   'GET /api/cameras': { calls: [{}] },
   'GET /api/cameras/health': { calls: [{}] },
