@@ -438,7 +438,8 @@ class SchedulerService {
     try {
       const response = await fetch(url, {
         method: 'POST',
-        signal: AbortSignal.timeout(5000)
+        // Vivaldi answers only after CLio writes the message (~7 s), so 5 s logged false failures
+        signal: AbortSignal.timeout(10000)
       });
       const data = await response.json();
       logger.info(`Vivaldi GONG triggered: ${sceneType} → ${data.status}`);
