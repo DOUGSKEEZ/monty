@@ -295,6 +295,15 @@ The whole config file, with `homeStatus.status` replaced by the computed status.
 | `data.weather.manualCooldown` | integer | no | Milliseconds. Example: `10000`. |
 | `data.weather.dailyLimit` | integer | no | OpenWeatherMap calls a day. Example: `999`. |
 | `data.weather.pollInterval` | integer | no | Not read by the backend |
+| `data.plugs` | object | no | Read by the plug service when the backend starts, so a change needs a restart. Each plug's live state is at `GET /api/plugs` |
+| `data.plugs.list` | array | no |  |
+| `data.plugs.list[]` | object |  |  |
+| `data.plugs.list[].id` | string | yes | Example: `tree_1`. |
+| `data.plugs.list[].name` | string | yes | Example: `Tree 1`. |
+| `data.plugs.list[].host` | string | yes | The plug's address on the home network. Example: `192.0.2.10`. |
+| `data.plugs.list[].group` | string | no | Plugs with the same group share a row on the home page. Example: `Trees`. |
+| `data.plugs.list[].onScene` | string | no | The scene that turns the plug on. Example: `good_night`. |
+| `data.plugs.list[].offTime` | string | no | HH:MM: the plug turns off then every day, Away or not. Example: `00:15`. |
 | `data.cameras` | object | no | Read by the camera routes |
 | `data.cameras.hubUrl` | string | no | Where the live-video WebSocket connects. Example: `http://127.0.0.1:1984`. |
 | `data.cameras.frigateApiUrl` | string | no | Example: `http://127.0.0.1:5000`. |
@@ -1867,6 +1876,8 @@ Scene timing, wake-up, music and solar-shade settings, today's skip-solar flag, 
 | `data.solar_shades.enabled` | boolean | no |  |
 | `data.solar_shades.lower` | object | no |  |
 | `data.solar_shades.lower.trigger_azimuth_deg` | number | no | Sun bearing that lowers the solar shades |
+| `data.solar_shades.lower.window_azimuth_deg` | number | no | Bearing the windows face (default 240) |
+| `data.solar_shades.lower.depth_slope_deg` | number | no | Also lower once the sun's side-view slope on the window (its angle above horizontal, seen along the glass) drops to this, whichever comes first (default 39) |
 | `data.solar_shades.raise` | object | no |  |
 | `data.solar_shades.raise.raise_altitude_deg` | number | no |  |
 | `data.solar_shades.raise.raise_lead_minutes` | number | no |  |
@@ -2022,6 +2033,8 @@ Saves the solar-shade settings sent, then reschedules the scenes. `horizon_profi
 | `data.enabled` | boolean | no |  |
 | `data.lower` | object | no |  |
 | `data.lower.trigger_azimuth_deg` | number | no | Sun bearing that lowers the solar shades |
+| `data.lower.window_azimuth_deg` | number | no | Bearing the windows face (default 240) |
+| `data.lower.depth_slope_deg` | number | no | Also lower once the sun's side-view slope on the window (its angle above horizontal, seen along the glass) drops to this, whichever comes first (default 39) |
 | `data.raise` | object | no |  |
 | `data.raise.raise_altitude_deg` | number | no |  |
 | `data.raise.raise_lead_minutes` | number | no |  |
@@ -2197,11 +2210,14 @@ Read-only, for the calibration graph: the sun's path from 11:00 to 21:00 and the
 | `data.raiseTime` | string (date-time), nullable | yes |  |
 | `data.lowerLabel` | string, nullable | yes | Example: `1:52 PM`. |
 | `data.raiseLabel` | string, nullable | yes | Example: `3:40 PM`. |
+| `data.lowerBy` | string, nullable | yes | Which trigger set the lower time; null when the shades wouldn't lower. One of: `bearing`, `depth`, `null`. |
 | `data.trigger_azimuth_deg` | number | yes |  |
+| `data.window_azimuth_deg` | number | yes | Bearing the windows face |
+| `data.depth_slope_deg` | number | yes | Side-view slope that lowers the shades |
 | `data.raise_altitude_deg` | number | yes |  |
 | `data.raise_lead_minutes` | number | yes |  |
 | `data.golden_hour_min_azimuth_deg` | number | yes |  |
-| `data.profile` | array | yes | The saved horizon profile |
+| `data.profile` | array | yes | The saved horizon profile, each point's azimuth and altitude worked out from its `observedAt` (stored angles when it has none) |
 | `data.profile[]` | object |  |  |
 | `data.profile[]` | part 1: object · HorizonPoint |  | One point of the ridge's horizon profile, as seen from the house |
 | `data.profile[].azimuth` | number | yes | Degrees, to one decimal place. Example: `240.5`. |
@@ -2211,6 +2227,7 @@ Read-only, for the calibration graph: the sun's path from 11:00 to 21:00 and the
 | `data.profile[].guess` | boolean | no | Only present (true) when the time was remembered or estimated |
 | `data.profile[]` | part 2: object |  |  |
 | `data.profile[].pairDate` | string, nullable | yes | The other date in the year the sun crosses the same ridge spot (YYYY-MM-DD); null without `observedAt` |
+| `data.profile[].groupAzimuth` | number | yes | The stored azimuth. Readings within 0.3° of each other on this share one ridge spot (a watched reading beats a guess, then the newest wins) |
 | `data.track` | array | yes | Every 2 minutes from 11:00 to 21:00 |
 | `data.track[]` | object |  |  |
 | `data.track[].minute` | integer | yes | Minutes after local midnight |
@@ -6658,6 +6675,8 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 | `enabled` | boolean | no |  |
 | `lower` | object | no |  |
 | `lower.trigger_azimuth_deg` | number | no | Sun bearing that lowers the solar shades |
+| `lower.window_azimuth_deg` | number | no | Bearing the windows face (default 240) |
+| `lower.depth_slope_deg` | number | no | Also lower once the sun's side-view slope on the window (its angle above horizontal, seen along the glass) drops to this, whichever comes first (default 39) |
 | `raise` | object | no |  |
 | `raise.raise_altitude_deg` | number | no |  |
 | `raise.raise_lead_minutes` | number | no |  |
@@ -6854,6 +6873,15 @@ Sends a Wake-on-LAN packet by running `/usr/local/bin/wol-mediapc.sh`, which hol
 | `weather.manualCooldown` | integer | no | Milliseconds. Example: `10000`. |
 | `weather.dailyLimit` | integer | no | OpenWeatherMap calls a day. Example: `999`. |
 | `weather.pollInterval` | integer | no | Not read by the backend |
+| `plugs` | object | no | Read by the plug service when the backend starts, so a change needs a restart. Each plug's live state is at `GET /api/plugs` |
+| `plugs.list` | array | no |  |
+| `plugs.list[]` | object |  |  |
+| `plugs.list[].id` | string | yes | Example: `tree_1`. |
+| `plugs.list[].name` | string | yes | Example: `Tree 1`. |
+| `plugs.list[].host` | string | yes | The plug's address on the home network. Example: `192.0.2.10`. |
+| `plugs.list[].group` | string | no | Plugs with the same group share a row on the home page. Example: `Trees`. |
+| `plugs.list[].onScene` | string | no | The scene that turns the plug on. Example: `good_night`. |
+| `plugs.list[].offTime` | string | no | HH:MM: the plug turns off then every day, Away or not. Example: `00:15`. |
 | `cameras` | object | no | Read by the camera routes |
 | `cameras.hubUrl` | string | no | Where the live-video WebSocket connects. Example: `http://127.0.0.1:1984`. |
 | `cameras.frigateApiUrl` | string | no | Example: `http://127.0.0.1:5000`. |

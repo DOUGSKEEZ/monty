@@ -1674,24 +1674,27 @@
                     "success": { "type": "boolean" },
                     "data": {
                       "type": "object",
-                      "required": ["date", "lowerTime", "raiseTime", "lowerLabel", "raiseLabel", "trigger_azimuth_deg", "raise_altitude_deg", "raise_lead_minutes", "golden_hour_min_azimuth_deg", "profile", "track"],
+                      "required": ["date", "lowerTime", "raiseTime", "lowerLabel", "raiseLabel", "lowerBy", "trigger_azimuth_deg", "window_azimuth_deg", "depth_slope_deg", "raise_altitude_deg", "raise_lead_minutes", "golden_hour_min_azimuth_deg", "profile", "track"],
                       "properties": {
                         "date": { "type": "string", "example": "2026-12-21" },
                         "lowerTime": { "type": "string", "format": "date-time", "nullable": true, "description": "Null when the shades wouldn't lower that day" },
                         "raiseTime": { "type": "string", "format": "date-time", "nullable": true },
                         "lowerLabel": { "type": "string", "nullable": true, "example": "1:52 PM" },
                         "raiseLabel": { "type": "string", "nullable": true, "example": "3:40 PM" },
+                        "lowerBy": { "type": "string", "nullable": true, "enum": ["bearing", "depth", null], "description": "Which trigger set the lower time; null when the shades wouldn't lower" },
                         "trigger_azimuth_deg": { "type": "number" },
+                        "window_azimuth_deg": { "type": "number", "description": "Bearing the windows face" },
+                        "depth_slope_deg": { "type": "number", "description": "Side-view slope that lowers the shades" },
                         "raise_altitude_deg": { "type": "number" },
                         "raise_lead_minutes": { "type": "number" },
                         "golden_hour_min_azimuth_deg": { "type": "number" },
                         "profile": {
                           "type": "array",
-                          "description": "The saved horizon profile",
+                          "description": "The saved horizon profile, each point's azimuth and altitude worked out from its `observedAt` (stored angles when it has none)",
                           "items": {
                             "allOf": [
                               { "$ref": "#/components/schemas/HorizonPoint" },
-                              { "type": "object", "required": ["pairDate"], "properties": { "pairDate": { "type": "string", "nullable": true, "description": "The other date in the year the sun crosses the same ridge spot (YYYY-MM-DD); null without `observedAt`" } } }
+                              { "type": "object", "required": ["pairDate", "groupAzimuth"], "properties": { "pairDate": { "type": "string", "nullable": true, "description": "The other date in the year the sun crosses the same ridge spot (YYYY-MM-DD); null without `observedAt`" }, "groupAzimuth": { "type": "number", "description": "The stored azimuth. Readings within 0.3° of each other on this share one ridge spot (a watched reading beats a guess, then the newest wins)" } } }
                             ]
                           }
                         },
@@ -5522,7 +5525,9 @@
           "lower": {
             "type": "object",
             "properties": {
-              "trigger_azimuth_deg": { "type": "number", "description": "Sun bearing that lowers the solar shades" }
+              "trigger_azimuth_deg": { "type": "number", "description": "Sun bearing that lowers the solar shades" },
+              "window_azimuth_deg": { "type": "number", "description": "Bearing the windows face (default 240)" },
+              "depth_slope_deg": { "type": "number", "description": "Also lower once the sun's side-view slope on the window (its angle above horizontal, seen along the glass) drops to this, whichever comes first (default 39)" }
             }
           },
           "raise": {
@@ -5775,6 +5780,27 @@
               "manualCooldown": { "type": "integer", "description": "Milliseconds", "example": 10000 },
               "dailyLimit": { "type": "integer", "description": "OpenWeatherMap calls a day", "example": 999 },
               "pollInterval": { "type": "integer", "description": "Not read by the backend" }
+            }
+          },
+          "plugs": {
+            "type": "object",
+            "description": "Read by the plug service when the backend starts, so a change needs a restart. Each plug's live state is at `GET /api/plugs`",
+            "properties": {
+              "list": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "name", "host"],
+                  "properties": {
+                    "id": { "type": "string", "example": "tree_1" },
+                    "name": { "type": "string", "example": "Tree 1" },
+                    "host": { "type": "string", "description": "The plug's address on the home network", "example": "192.0.2.10" },
+                    "group": { "type": "string", "description": "Plugs with the same group share a row on the home page", "example": "Trees" },
+                    "onScene": { "type": "string", "description": "The scene that turns the plug on", "example": "good_night" },
+                    "offTime": { "type": "string", "description": "HH:MM: the plug turns off then every day, Away or not", "example": "00:15" }
+                  }
+                }
+              }
             }
           },
           "cameras": {

@@ -16,6 +16,9 @@ const ensureSolarConfig = (schedulerService) => {
   const cfg = schedulerService.schedulerConfig;
   if (!cfg.solar_shades) cfg.solar_shades = { enabled: false };
   if (!cfg.solar_shades.lower) cfg.solar_shades.lower = { trigger_azimuth_deg: 202 };
+  const l = cfg.solar_shades.lower;
+  if (!Number.isFinite(l.window_azimuth_deg)) l.window_azimuth_deg = 240;
+  if (!Number.isFinite(l.depth_slope_deg)) l.depth_slope_deg = 39;
   if (!cfg.solar_shades.raise) cfg.solar_shades.raise = {};
   const r = cfg.solar_shades.raise;
   if (!Number.isFinite(r.raise_altitude_deg)) r.raise_altitude_deg = 6;
@@ -82,7 +85,7 @@ const syncRidgeCsv = (profile) => {
 const ridgeCheck = (cfg, others, point, when) => {
   const before = new SolarShadeTimes(() => ({ solar_shades: { ...cfg, raise: { ...cfg.raise, horizon_profile: others } } }));
   const reps = before._ridgeReps();
-  const owner = reps.find((r) => Math.abs(r.azimuth - point.azimuth) <= 0.3);
+  const owner = reps.find((r) => Math.abs(r.groupAzimuth - point.azimuth) <= 0.3);   // same grouping as _ridgeReps
   const spot = owner ? { observedAt: owner.observedAt, guess: owner.guess } : null;
   // Only predict inside the mapped stretch; outside it the ridge is just a flat guess.
   const inRange = reps.length >= 2 && point.azimuth >= reps[0].azimuth && point.azimuth <= reps[reps.length - 1].azimuth;
@@ -1175,15 +1178,22 @@ router.get('/solar-preview', async (req, res) => {
         raiseTime: times.raiseTime ? times.raiseTime.toISOString() : null,
         lowerLabel: times.lowerTime ? fmtLocalClock(times.lowerTime) : null,
         raiseLabel: times.raiseTime ? fmtLocalClock(times.raiseTime) : null,
+        lowerBy: times.lowerBy,
         trigger_azimuth_deg: override.lower.trigger_azimuth_deg ?? 202,
+        window_azimuth_deg: override.lower.window_azimuth_deg ?? 240,
+        depth_slope_deg: override.lower.depth_slope_deg ?? 39,
         raise_altitude_deg: override.raise.raise_altitude_deg ?? 6,
         raise_lead_minutes: override.raise.raise_lead_minutes ?? 2,
         golden_hour_min_azimuth_deg: override.raise.golden_hour_min_azimuth_deg ?? 260,
         // Copies (never the live config objects) tagged with each point's mirror date:
         // the other day of the year the sun crosses that same ridge spot.
+        // Each point's angles are worked out from its observedAt, as the engine uses them
+        // (to 0.1° for display); groupAzimuth is what the engine groups readings on.
         profile: ((base.raise && base.raise.horizon_profile) || []).map((p) => {
           const pair = p.observedAt ? previewSst.mirrorDate(new Date(p.observedAt)) : null;
-          return { ...p, pairDate: pair ? pair.toLocaleDateString('en-CA') : null };
+          const q = previewSst.ridgePoint(p);
+          const r1 = (v) => (Number.isFinite(v) ? Math.round(v * 10) / 10 : v);
+          return { ...q, azimuth: r1(q.azimuth), altitude: r1(q.altitude), pairDate: pair ? pair.toLocaleDateString('en-CA') : null };
         }),
         track
       }

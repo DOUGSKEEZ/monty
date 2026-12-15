@@ -1,16 +1,17 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useAppContext } from '../utils/AppContext';
 import { schedulerApi } from '../utils/api';
-import OffsetAdjuster from './OffsetAdjuster';
 
 /**
- * RidgeCalibrator - tune and calibrate the solar-shade sun-tracking.
+ * RidgeCalibrator - calibrate the ridge that the solar-shade sun-tracking raises against.
+ * (Opened from the Good Evening column in Settings. The lower and raise rules themselves
+ * have no knobs here: they are tuned from real observations, not sliders.)
  *
  * Centerpiece is an SVG "skyline" graph: azimuth (compass bearing) across the
  * bottom, altitude up the side. It draws your jagged mountain ridge (from
- * recorded points), the ridge+lead threshold the sun must cross to RAISE, and
- * today's sun path diving toward the ridge. Tap "Sun just vanished" the moment
- * the sun disappears and the backend converts that instant into a ridge point.
+ * recorded points), the golden-hour line, and the chosen day's sun path diving
+ * toward the ridge. Enter the date and time the sun went fully behind the ridge
+ * and the backend converts that instant into a ridge point.
  *
  * All solar math stays on the backend (/scheduler/solar-preview); this component
  * only fetches and draws, so there's no duplicated astronomy.
@@ -76,11 +77,9 @@ function RidgeCalibrator({ onClose }) {
   const { scheduler, actions } = useAppContext();
 
   const savedCfg = scheduler.config?.solar_shades || {};
-  const savedTrigger = savedCfg.lower?.trigger_azimuth_deg ?? 202;
   const defaultRidge = savedCfg.raise?.default_ridge_altitude_deg ?? 3;
 
   const [date, setDate] = useState(todayStr());
-  const [triggerDraft, setTriggerDraft] = useState(savedTrigger);
   const [preview, setPreview] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -99,27 +98,23 @@ function RidgeCalibrator({ onClose }) {
   // Ridge node the pointer is hovering (for the date/time tooltip on the graph).
   const [hoverPoint, setHoverPoint] = useState(null);
 
-  const triggerChanged = triggerDraft !== savedTrigger;
   // Golden-hour height is a fixed constant (from config); used to draw the graph line.
   const goldenHour = preview?.raise_altitude_deg ?? savedCfg.raise?.raise_altitude_deg ?? 6;
   // Golden hour only applies to sunsets at/past this bearing (NW); south of it, the ridge tuck decides.
   const goldenMinAz = preview?.golden_hour_min_azimuth_deg ?? savedCfg.raise?.golden_hour_min_azimuth_deg ?? 260;
 
-  // Fetch the sun track + computed times for the current drafts (debounced).
+  // Fetch the sun track + computed times for the chosen date (debounced).
   const fetchPreview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await schedulerApi.getSolarPreview({
-        date,
-        trigger_azimuth_deg: triggerDraft,
-      });
+      const res = await schedulerApi.getSolarPreview({ date });
       if (res.success) setPreview(res.data);
     } catch (e) {
       console.error('solar-preview failed', e);
     } finally {
       setLoading(false);
     }
-  }, [date, triggerDraft]);
+  }, [date]);
 
   useEffect(() => {
     const t = setTimeout(fetchPreview, 250);
@@ -128,17 +123,6 @@ function RidgeCalibrator({ onClose }) {
 
   const handleKeyDown = (e) => {
     if (e.key === 'Escape' && !busy) onClose();
-  };
-
-  const saveKnobs = async (patch) => {
-    setBusy(true);
-    setMessage('');
-    try {
-      const res = await actions.updateSchedulerConfig('solarShades', patch);
-      if (!res.success) setMessage(res.error || 'Update failed');
-    } finally {
-      setBusy(false);
-    }
   };
 
   const recordObservation = async () => {
@@ -200,14 +184,18 @@ function RidgeCalibrator({ onClose }) {
   // Collapse only near-duplicate readings (within 0.3° — under the sun's ~0.5° width)
   // to one: a watched reading beats a guess, otherwise the most recent wins. Distinct
   // days (~0.5°/day apart) stay as separate points. Matches the engine's _ridgeReps.
+  // Grouped on groupAzimuth (the stored bearing, from /solar-preview) like the engine;
+  // the point's own azimuth is its position worked out from its time.
   const ridgeReps = useMemo(() => {
     const reps = [];
-    for (const p of gonePts) {
-      const near = reps.find((r) => Math.abs(r.azimuth - p.azimuth) <= 0.3);
+    const gk = (p) => p.groupAzimuth ?? p.azimuth;
+    for (const p of gonePts.slice().sort((a, b) => gk(a) - gk(b))) {
+      const near = reps.find((r) => Math.abs(r.gk - gk(p)) <= 0.3);
       const guess = !!p.guess;
-      if (!near) reps.push({ azimuth: p.azimuth, altitude: p.altitude, observedAt: p.observedAt, guess });
+      const rep = { azimuth: p.azimuth, altitude: p.altitude, gk: gk(p), observedAt: p.observedAt, guess };
+      if (!near) reps.push(rep);
       else if (guess !== near.guess ? !guess : new Date(p.observedAt || 0) >= new Date(near.observedAt || 0)) {
-        Object.assign(near, { azimuth: p.azimuth, altitude: p.altitude, observedAt: p.observedAt, guess });
+        Object.assign(near, rep);
       }
     }
     return reps.sort((a, b) => a.azimuth - b.azimuth);
@@ -396,31 +384,21 @@ function RidgeCalibrator({ onClose }) {
 
         {/* Computed times */}
         <div className="flex justify-center gap-6 text-sm mb-4">
-          <span className="text-gray-600 dark:text-gray-300">Lower: <strong className="text-blue-600 dark:text-blue-400">{preview?.lowerLabel || '—'}</strong></span>
+          <span className="text-gray-600 dark:text-gray-300">
+            Lower: <strong className="text-blue-600 dark:text-blue-400">{preview?.lowerLabel || '—'}</strong>
+            {preview?.lowerBy && (
+              <span className="text-gray-400">
+                {' '}({preview.lowerBy === 'depth' ? `${preview.depth_slope_deg}° slant` : `${preview.trigger_azimuth_deg}° bearing`})
+              </span>
+            )}
+          </span>
           <span className="text-gray-600 dark:text-gray-300">Raise: <strong className="text-blue-600 dark:text-blue-400">{preview?.raiseLabel || '—'}</strong></span>
           {loading && <span className="text-gray-400">updating…</span>}
         </div>
 
-        {/* Afternoon lower trigger (the one thing you tune) */}
-        <div className="flex justify-center mb-2">
-          <OffsetAdjuster
-            title="Afternoon Solar shades trigger"
-            resultTime={preview?.lowerLabel}
-            value={triggerDraft}
-            min={150}
-            max={260}
-            step={1}
-            leftLabel="earlier (west)"
-            rightLabel="later (square-on)"
-            formatValue={(v) => `sun at ${v}° bearing`}
-            onChange={setTriggerDraft}
-            onUpdate={() => saveKnobs({ trigger_azimuth_deg: triggerDraft })}
-            changed={triggerChanged}
-            saving={busy}
-            align="center"
-          />
-        </div>
         <p className="text-center text-xs text-gray-500 dark:text-gray-400 mb-4">
+          Afternoon lower is automatic: when the sun reaches {preview?.trigger_azimuth_deg ?? 199}°, or sooner in
+          winter once its light slants in at {preview?.depth_slope_deg ?? 39}° or lower.{' '}
           Evening raise is automatic: ~2&nbsp;min before the sun tucks behind the ridge, or earlier at{' '}
           <strong>golden hour ({goldenHour}° over the horizon)</strong> on northwest sunsets (sun past {goldenMinAz}°),
           where the low sun hits the windows at a glancing angle.

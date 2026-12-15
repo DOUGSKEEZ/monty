@@ -5,19 +5,27 @@
  * swinging onto the WSW-facing glass) and when to RAISE them (a viewing lead
  * before the sun drops behind the jagged western mountain ridge).
  *
- *   LOWER: first afternoon moment the sun's AZIMUTH reaches `trigger_azimuth_deg`.
+ *   LOWER: first afternoon moment of EITHER the sun's AZIMUTH reaching
+ *          `trigger_azimuth_deg` (bearing) OR its side-view slope on the window
+ *          dropping to `depth_slope_deg` (depth: the low winter sun reaching deep
+ *          into the room). At 39° depth wins Nov 9 to Feb 1; the bearing the rest of the year.
  *   RAISE: the earlier of golden hour (sun down to `raise_altitude_deg`, NW sunsets
  *          only) and `raise_lead_minutes` before the sun is fully behind the ridge.
  *
  * The ridge is described by a "horizon profile" — a list of {azimuth, altitude}
  * points. Only points measured as an actual disappearance (`calibratedFrom` !==
  * 'still_up') define the interpolated ridge; 'still_up' points are upper bounds
- * kept for the graph but never used to raise the ridge estimate.
+ * kept for the graph but never used to raise the ridge estimate. A point's
+ * position is worked out from its `observedAt` time (ridgePoint), so the ridge
+ * always sits in the same frame as the sun math; the stored azimuth/altitude
+ * are only a fallback for points without a time.
  *
- * Solar geometry is a self-contained port of the NOAA solar-position algorithm
- * (no external dependency). It derives day-of-year / hour from UTC, so it is
- * inherently DST-agnostic; scan windows use local wall-clock time so the Dates
- * returned line up with the scheduler's system-local cron.
+ * Solar geometry is a self-contained port of the NOAA spreadsheet (Meeus)
+ * solar-position algorithm (no external dependency), good to ~0.01°. Until
+ * 2026-12-15 the engine used NOAA's short fractional-year series, whose
+ * declination ran up to ~0.4° off near the equinoxes. Working in absolute UTC
+ * time makes it DST-agnostic; scan windows use local wall-clock time so the
+ * Dates returned line up with the scheduler's system-local cron.
  *
  * Design: constructed with a CONFIG GETTER (not a snapshot) so it always sees
  * the latest hot-reloaded schedulerConfig. getTodaysTimes() never throws — on
@@ -59,6 +67,30 @@ class SolarShadeTimes {
     return Number.isFinite(v) ? v : 202;
   }
 
+  // Compass bearing the solar-shade windows face (WSW).
+  _windowAzimuth() {
+    const v = this._cfg().lower && this._cfg().lower.window_azimuth_deg;
+    return Number.isFinite(v) ? v : 240;
+  }
+
+  // Lower once the sun's side-view slope on the window is at or below this. 39 was
+  // picked from a live observation on 2026-12-14 (time to come down at ~12:32-12:34).
+  _depthSlope() {
+    const v = this._cfg().lower && this._cfg().lower.depth_slope_deg;
+    return Number.isFinite(v) ? v : 39;
+  }
+
+  /**
+   * Side-view slope (degrees): the sun's angle above horizontal as seen along the
+   * window face (the "profile angle"). The lower it is, the deeper the light
+   * reaches into the room. 90 when the sun is behind the wall.
+   */
+  sideSlope(altitude, azimuth) {
+    const c = Math.cos((azimuth - this._windowAzimuth()) * D2R);
+    if (c <= 0) return 90;
+    return Math.atan(Math.tan(altitude * D2R) / c) * R2D;
+  }
+
   // The standard "raise" altitude — the conventional start of golden hour (~6°).
   // Shades normally raise when the sun descends to this height over the horizon.
   _raiseAltitude() {
@@ -91,13 +123,38 @@ class SolarShadeTimes {
     return Number.isFinite(r.raise_lead_minutes) ? r.raise_lead_minutes : 2;
   }
 
-  /** Sorted list of "hard" ridge points (excludes still_up upper bounds). */
+  /**
+   * A profile point with its azimuth/altitude worked out from `observedAt` (the sun's
+   * centre at that moment). The time is the real observation; the stored angles came
+   * from whichever sun math was current when it was saved, so before 2026-12-15 they
+   * sit up to ~0.4° off. `groupAzimuth` keeps the STORED azimuth: _ridgeReps groups on
+   * it, so the fix moves points without changing which readings share a spot.
+   * (Readings saved after the fix store new-formula angles, so a group can mix the two
+   * frames, a few tenths of a degree apart; rewriting the stored angles would end that.)
+   * Points without a valid time keep their stored angles. Memoized per instance.
+   */
+  ridgePoint(p) {
+    const t = p && p.observedAt ? new Date(p.observedAt) : null;
+    if (!t || isNaN(t.getTime())) return { ...p, groupAzimuth: p.azimuth };
+    if (!this._ridgeMemo) this._ridgeMemo = new Map();
+    let pos = this._ridgeMemo.get(p.observedAt);
+    if (!pos) {
+      const { azimuth, altitude } = this.sunPosition(t);
+      pos = { azimuth, altitude };
+      this._ridgeMemo.set(p.observedAt, pos);
+    }
+    return { ...p, ...pos, groupAzimuth: Number.isFinite(p.azimuth) ? p.azimuth : pos.azimuth };
+  }
+
+  /** "Hard" ridge points (excludes still_up upper bounds), in groupAzimuth order. */
   _ridgePoints() {
     const r = this._cfg().raise || {};
     const profile = Array.isArray(r.horizon_profile) ? r.horizon_profile : [];
     return profile
-      .filter((p) => p && Number.isFinite(p.azimuth) && Number.isFinite(p.altitude) && p.calibratedFrom !== 'still_up')
-      .sort((a, b) => a.azimuth - b.azimuth);
+      .filter((p) => p && p.calibratedFrom !== 'still_up')
+      .map((p) => this.ridgePoint(p))
+      .filter((p) => Number.isFinite(p.azimuth) && Number.isFinite(p.altitude))
+      .sort((a, b) => a.groupAzimuth - b.groupAzimuth);
   }
 
   /**
@@ -109,21 +166,10 @@ class SolarShadeTimes {
     const lon = this.longitude;
     const latR = lat * D2R;
 
-    // Day-of-year and fractional hour, both in UTC (matches the NOAA formulation).
-    const startOfYear = Date.UTC(date.getUTCFullYear(), 0, 0);
-    const dayMs = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - startOfYear;
-    const dayOfYear = Math.floor(dayMs / 86400000);
-    const hourUTC = date.getUTCHours() + date.getUTCMinutes() / 60 + date.getUTCSeconds() / 3600;
+    const { decl, eqtime } = SolarShadeTimes._solarCoords(date.getTime());
+    const minutesUTC = ((date.getTime() / 60000) % 1440 + 1440) % 1440;
 
-    const g = (2 * Math.PI / 365) * (dayOfYear - 1 + (hourUTC - 12) / 24);
-
-    const eqtime = 229.18 * (0.000075
-      + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g)
-      - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
-
-    const decl = SolarShadeTimes._declination(g);
-
-    const tst = hourUTC * 60 + eqtime + 4 * lon; // true solar time, minutes
+    const tst = minutesUTC + eqtime + 4 * lon;   // true solar time, minutes
     const ha = (tst / 4 - 180) * D2R;            // hour angle, radians
 
     const cosZen = Math.sin(latR) * Math.sin(decl) + Math.cos(latR) * Math.cos(decl) * Math.cos(ha);
@@ -138,20 +184,33 @@ class SolarShadeTimes {
     return { altitude, azimuth };
   }
 
-  /** Solar declination (radians) for the NOAA fractional-year angle g. */
-  static _declination(g) {
-    return 0.006918
-      - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g)
-      - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g)
-      - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+  /**
+   * Sun declination (radians) and equation of time (minutes) at an instant, from the
+   * NOAA spreadsheet (Meeus) formulas. Checked against the USNO almanac formula to 0.003°.
+   */
+  static _solarCoords(ms) {
+    const T = (ms / 86400000 + 2440587.5 - 2451545) / 36525;   // Julian centuries since J2000
+    const L0 = ((280.46646 + T * (36000.76983 + T * 0.0003032)) % 360 + 360) % 360;
+    const M = (357.52911 + T * (35999.05029 - 0.0001537 * T)) * D2R;
+    const e = 0.016708634 - T * (0.000042037 + 0.0000001267 * T);
+    const C = Math.sin(M) * (1.914602 - T * (0.004817 + 0.000014 * T))
+      + Math.sin(2 * M) * (0.019993 - 0.000101 * T) + Math.sin(3 * M) * 0.000289;
+    const omega = (125.04 - 1934.136 * T) * D2R;
+    const lambda = (L0 + C - 0.00569 - 0.00478 * Math.sin(omega)) * D2R;
+    const eps = (23 + (26 + (21.448 - T * (46.815 + T * (0.00059 - T * 0.001813))) / 60) / 60
+      + 0.00256 * Math.cos(omega)) * D2R;
+    const decl = Math.asin(Math.sin(eps) * Math.sin(lambda));
+    const y = Math.tan(eps / 2) ** 2;
+    const L = L0 * D2R;
+    const eqtime = 4 * R2D * (y * Math.sin(2 * L) - 2 * e * Math.sin(M)
+      + 4 * e * y * Math.sin(M) * Math.cos(2 * L)
+      - 0.5 * y * y * Math.sin(4 * L) - 1.25 * e * e * Math.sin(2 * M));
+    return { decl, eqtime };
   }
 
-  /** Declination (radians) at an instant: the same series sunPosition uses. */
+  /** Declination (radians) at an instant: the same formula sunPosition uses. */
   _declinationAt(date) {
-    const startOfYear = Date.UTC(date.getUTCFullYear(), 0, 0);
-    const dayMs = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - startOfYear;
-    const hourUTC = date.getUTCHours() + date.getUTCMinutes() / 60 + date.getUTCSeconds() / 3600;
-    return SolarShadeTimes._declination((2 * Math.PI / 365) * (Math.floor(dayMs / 86400000) - 1 + (hourUTC - 12) / 24));
+    return SolarShadeTimes._solarCoords(date.getTime()).decl;
   }
 
   /**
@@ -189,12 +248,13 @@ class SolarShadeTimes {
     const MERGE_BAND = 0.3;
     const reps = [];
     for (const p of this._ridgePoints()) {
-      const near = reps.find((r) => Math.abs(r.azimuth - p.azimuth) <= MERGE_BAND);
+      const near = reps.find((r) => Math.abs(r.groupAzimuth - p.groupAzimuth) <= MERGE_BAND);
       const guess = !!p.guess;
+      const rep = { azimuth: p.azimuth, altitude: p.altitude, groupAzimuth: p.groupAzimuth, observedAt: p.observedAt, guess };
       if (!near) {
-        reps.push({ azimuth: p.azimuth, altitude: p.altitude, observedAt: p.observedAt, guess });
+        reps.push(rep);
       } else if (guess !== near.guess ? !guess : new Date(p.observedAt || 0) >= new Date(near.observedAt || 0)) {
-        Object.assign(near, { azimuth: p.azimuth, altitude: p.altitude, observedAt: p.observedAt, guess });
+        Object.assign(near, rep);
       }
     }
     return reps.sort((a, b) => a.azimuth - b.azimuth);
@@ -235,18 +295,21 @@ class SolarShadeTimes {
   }
 
   /**
-   * LOWER time: first afternoon minute (>= 12:00 local) where the sun's azimuth
-   * has reached the trigger AND the sun is descending (rejects the morning wrap).
+   * LOWER time: first afternoon minute (>= 12:00 local), with the sun descending
+   * (rejects the morning wrap), where EITHER the azimuth has reached the trigger
+   * OR the side-view slope has dropped to depth_slope_deg — whichever comes first.
    * Returns a local Date, or null if no crossing in the window.
    */
   _findLowerTime(date) {
     const trigger = this._triggerAzimuth();
+    const maxSlope = this._depthSlope();
     let prevAlt = null;
     for (let m = 12 * 60; m <= 20 * 60; m++) {
       const when = this._localTimeAt(date, m);
       const { altitude, azimuth } = this.sunPosition(when);
       const descending = prevAlt !== null && altitude < prevAlt;
-      if (descending && azimuth >= trigger && azimuth < 330 && altitude > 0) {
+      if (descending && azimuth < 330 && altitude > 0 &&
+          (azimuth >= trigger || this.sideSlope(altitude, azimuth) <= maxSlope)) {
         return when;
       }
       prevAlt = altitude;
@@ -304,17 +367,20 @@ class SolarShadeTimes {
 
   /**
    * Master entry used by SchedulerService. Never throws.
-   * @returns {{ lowerTime: Date|null, raiseTime: Date|null }}
+   * lowerBy says which trigger set the lower: 'bearing' or 'depth' (null with no lower).
+   * @returns {{ lowerTime: Date|null, lowerBy: string|null, raiseTime: Date|null }}
    */
   getTodaysTimes(date = new Date()) {
     try {
-      return {
-        lowerTime: this._findLowerTime(date),
-        raiseTime: this._findRaiseTime(date),
-      };
+      const lowerTime = this._findLowerTime(date);
+      let lowerBy = null;
+      if (lowerTime) {
+        lowerBy = this.sunPosition(lowerTime).azimuth >= this._triggerAzimuth() ? 'bearing' : 'depth';
+      }
+      return { lowerTime, lowerBy, raiseTime: this._findRaiseTime(date) };
     } catch (err) {
       logger.warn(`getTodaysTimes failed: ${err.message}`);
-      return { lowerTime: null, raiseTime: null };
+      return { lowerTime: null, lowerBy: null, raiseTime: null };
     }
   }
 

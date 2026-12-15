@@ -40,10 +40,10 @@ const SceneHeader = ({ title, timeLabel, info }) => (
   </div>
 );
 
-// Amber "sun-tracking is driving this scene" badge (the time lives in the header above).
+// Amber "the sun sets this scene's time" note (the time lives in the header above).
 const SunTrackingBox = ({ detail }) => (
   <div className="mb-3 max-w-[18rem] mx-auto text-center bg-amber-50 dark:bg-amber-900/20 border border-amber-300 dark:border-amber-800 rounded px-2 py-1.5">
-    <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">☀️ Sun-Tracking Active</div>
+    <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">☀️ Set by the sun</div>
     <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-0.5">{detail}</div>
   </div>
 );
@@ -101,8 +101,11 @@ function SettingsPage() {
   const [showInterventions, setShowInterventions] = useState(false);
   const [solarEnabled, setSolarEnabled] = useState(false);
   const [showRidgeCalibrator, setShowRidgeCalibrator] = useState(false);
-  // Today's sun-derived lower/raise times, shown when sun-tracking is active.
+  // Today's sun-derived lower/raise times, shown when sun-tracking is on.
   const [solarTimes, setSolarTimes] = useState({ lowerLabel: null, raiseLabel: null });
+  // The fixed Good Afternoon time / Good Evening offset are the fallback: shown only once the
+  // config has loaded with sun-tracking off (so they never flash on screen while it loads).
+  const showFixedTimes = !!scheduler.config && !solarEnabled;
   const [keepBtConnected, setKeepBtConnected] = useState(false);
   const [timezoneSettings, setTimezoneSettings] = useState({
     current: 'America/Denver',
@@ -154,19 +157,17 @@ function SettingsPage() {
 
   // When sun-tracking is active, fetch today's actual sun-derived lower/raise times
   // so the (locked) manual controls can show what the sun is really doing.
+  // (solarTimes is only displayed while solarEnabled, so nothing to clear when off.)
   useEffect(() => {
+    if (!solarEnabled) return undefined;
     let cancelled = false;
-    if (solarEnabled) {
-      schedulerApi.getSolarPreview({})
-        .then((res) => {
-          if (!cancelled && res.success) {
-            setSolarTimes({ lowerLabel: res.data.lowerLabel, raiseLabel: res.data.raiseLabel });
-          }
-        })
-        .catch(() => {});
-    } else {
-      setSolarTimes({ lowerLabel: null, raiseLabel: null });
-    }
+    schedulerApi.getSolarPreview({})
+      .then((res) => {
+        if (!cancelled && res.success) {
+          setSolarTimes({ lowerLabel: res.data.lowerLabel, raiseLabel: res.data.raiseLabel });
+        }
+      })
+      .catch(() => {});
     return () => { cancelled = true; };
   }, [solarEnabled]);
 
@@ -904,21 +905,42 @@ function SettingsPage() {
 
       {/* Scene Timing Section */}
       <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-6 mb-6">
-        <h2 className="text-xl font-semibold text-gray-800 dark:text-white mb-4 flex items-center">
-          <span className="mr-2">📅</span>
-          Scene Timing & Scheduling
-          <button
-            onClick={() => setShowInterventions(true)}
-            title="Weather Interventions log"
-            className="ml-2 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 transition-colors"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-            </svg>
-          </button>
-        </h2>
+        {/* Title, then the sun switch centred under it. Sun tracking is the normal way;
+            unticking it falls back to the fixed time and sunset offset. */}
+        <div className="mb-4">
+          <h2 className="text-xl font-semibold text-gray-800 dark:text-white flex items-center">
+            <span className="mr-2">📅</span>
+            Scene Timing & Scheduling
+            <button
+              onClick={() => setShowInterventions(true)}
+              title="Weather Interventions log"
+              className="ml-2 text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400 transition-colors"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </button>
+          </h2>
+          {scheduler.config && (
+            <label className="flex items-center justify-center w-fit mx-auto mt-2 text-sm text-gray-600 dark:text-gray-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={solarEnabled}
+                onChange={(e) => {
+                  const v = e.target.checked;
+                  setSolarEnabled(v);
+                  actions.updateSchedulerConfig('solarShades', { enabled: v });
+                }}
+                className="mr-2"
+              />
+              Set automatically by the sun ☀️
+            </label>
+          )}
+        </div>
         {showInterventions && <WeatherInterventionsModal onClose={() => setShowInterventions(false)} />}
         
+        {/* Each column: header, then a middle block that grows (flex-1) so the skip box and the
+            Calibrate button line up across columns, then the music box at the bottom. */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           <div className="flex flex-col h-full">
             <SceneHeader
@@ -926,23 +948,27 @@ function SettingsPage() {
               timeLabel={solarEnabled ? solarTimes.lowerLabel : hmToClock(sceneDrafts.good_afternoon_time)}
               info={weather.sunTimes?.solarNoon ? `Solar noon: ${formatClockTime(weather.sunTimes.solarNoon)}` : ''}
             />
-            <div className="flex flex-col min-h-[6rem]">
-              <div className={`flex gap-3 justify-center ${solarEnabled ? 'opacity-50' : ''}`}>
-                <input
-                  type="time"
-                  value={sceneDrafts.good_afternoon_time}
-                  onChange={(e) => handleSceneDraftChange('good_afternoon_time', e.target.value)}
-                  disabled={solarEnabled}
-                  className="shadow appearance-none border rounded py-2 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline disabled:cursor-not-allowed"
-                />
-                <button
-                  onClick={() => saveSceneSetting('good_afternoon_time')}
-                  disabled={saving || !sceneChanges.good_afternoon_time || solarEnabled}
-                  className="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded disabled:opacity-50"
-                >
-                  Update
-                </button>
-              </div>
+            <div className="flex flex-col flex-1 min-h-[6rem]">
+              {showFixedTimes && (
+                <div className="flex gap-3 justify-center">
+                  <input
+                    type="time"
+                    value={sceneDrafts.good_afternoon_time}
+                    onChange={(e) => handleSceneDraftChange('good_afternoon_time', e.target.value)}
+                    className="shadow appearance-none border rounded py-2 px-3 text-gray-700 dark:text-white dark:bg-gray-700 dark:border-gray-600 leading-tight focus:outline-none focus:shadow-outline"
+                  />
+                  <button
+                    onClick={() => saveSceneSetting('good_afternoon_time')}
+                    disabled={saving || !sceneChanges.good_afternoon_time}
+                    className="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded disabled:opacity-50"
+                  >
+                    Update
+                  </button>
+                </div>
+              )}
+              {solarEnabled && (
+                <SunTrackingBox detail="Solar Shades lower seasonally, by the intensity of the sun" />
+              )}
               <label className="flex items-center text-sm mt-auto w-fit mx-auto">
                 <input
                   type="checkbox"
@@ -954,9 +980,6 @@ function SettingsPage() {
               </label>
             </div>
             <div className="mt-auto pt-3 flex flex-col items-center gap-2">
-              {solarEnabled && (
-                <SunTrackingBox detail={`by sun position (${scheduler.config?.solar_shades?.lower?.trigger_azimuth_deg ?? 202}° bearing) · manual time paused`} />
-              )}
               <label className="flex items-center text-sm">
                 <input
                   type="checkbox"
@@ -979,28 +1002,37 @@ function SettingsPage() {
               timeLabel={solarEnabled ? solarTimes.raiseLabel : (weather.sunTimes?.sunset ? formatClockTime(weather.sunTimes.sunset - sceneDrafts.good_evening_offset_minutes * 60000) : null)}
               info={weather.sunTimes?.sunsetTime ? `Sunset: ${weather.sunTimes.sunsetTime}` : ''}
             />
-            <OffsetAdjuster
-              title="Good Evening"
-              hideHeader
-              value={sceneDrafts.good_evening_offset_minutes}
-              min={0}
-              max={120}
-              step={1}
-              invert={true}
-              align="center"
-              disabled={solarEnabled}
-              leftLabel="earlier"
-              rightLabel="at sunset"
-              formatValue={(v) => (v === 0 ? 'at sunset' : `${v} min before sunset`)}
-              onChange={(val) => handleSceneDraftChange('good_evening_offset_minutes', val)}
-              onUpdate={() => saveSceneSetting('good_evening_offset_minutes')}
-              changed={sceneChanges.good_evening_offset_minutes}
-              saving={saving}
-            />
+            {showFixedTimes && (
+              <OffsetAdjuster
+                title="Good Evening"
+                hideHeader
+                value={sceneDrafts.good_evening_offset_minutes}
+                min={0}
+                max={120}
+                step={1}
+                invert={true}
+                align="center"
+                leftLabel="earlier"
+                rightLabel="at sunset"
+                formatValue={(v) => (v === 0 ? 'at sunset' : `${v} min before sunset`)}
+                onChange={(val) => handleSceneDraftChange('good_evening_offset_minutes', val)}
+                onUpdate={() => saveSceneSetting('good_evening_offset_minutes')}
+                changed={sceneChanges.good_evening_offset_minutes}
+                saving={saving}
+              />
+            )}
+            {solarEnabled && (
+              <div className="flex flex-col flex-1 min-h-[6rem] items-center">
+                <SunTrackingBox detail="Solar Shades raise at golden hour or ~2 min before the sun tucks behind the high peak ridges" />
+                <button
+                  onClick={() => setShowRidgeCalibrator(true)}
+                  className="mt-auto bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded text-sm"
+                >
+                  📈 Calibrate &amp; Tune Ridge…
+                </button>
+              </div>
+            )}
             <div className="mt-auto pt-3 flex flex-col items-center gap-2">
-              {solarEnabled && (
-                <SunTrackingBox detail={`at ridge touch, or golden hour (~${scheduler.config?.solar_shades?.raise?.raise_altitude_deg ?? 6}°) on NW sunsets · sunset offset paused`} />
-              )}
               <label className="flex items-center text-sm">
                 <input
                   type="checkbox"
@@ -1063,45 +1095,6 @@ function SettingsPage() {
             </div>
           </div>
         </div>
-      </div>
-
-      {/* Solar Shade Sun-Tracking Section */}
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-6 mb-6">
-        <h2 className="text-xl font-semibold text-gray-800 dark:text-white mb-4 flex items-center">
-          <span className="mr-2">☀️</span>
-          Solar Shade Sun-Tracking
-        </h2>
-        <p className="text-sm text-gray-600 dark:text-gray-300 mb-4">
-          Drive <strong>Good Afternoon</strong> (lower) and <strong>Good Evening</strong> (raise) from the
-          sun's real position instead of fixed times — lower once the afternoon sun swings onto the west
-          windows, and raise a set number of degrees before it dips behind the mountain ridge.
-        </p>
-        <div className="flex flex-wrap items-center gap-4">
-          <label className="flex items-center text-sm cursor-pointer">
-            <input
-              type="checkbox"
-              checked={solarEnabled}
-              onChange={(e) => {
-                const v = e.target.checked;
-                setSolarEnabled(v);
-                actions.updateSchedulerConfig('solarShades', { enabled: v });
-              }}
-              className="mr-2"
-            />
-            <span className="text-gray-700 dark:text-gray-200 font-medium">Enable sun-position timing</span>
-          </label>
-          <button
-            onClick={() => setShowRidgeCalibrator(true)}
-            className="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded"
-          >
-            📈 Calibrate &amp; Tune Ridge…
-          </button>
-        </div>
-        {!solarEnabled && (
-          <p className="text-xs text-gray-400 mt-2">
-            Currently using the fixed Good Afternoon time and sunset-offset Good Evening above.
-          </p>
-        )}
       </div>
 
       {showRidgeCalibrator && (
