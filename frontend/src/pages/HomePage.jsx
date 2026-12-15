@@ -814,7 +814,7 @@ function HomePage() {
                   { key: 'masterBedroom', label: 'Bedroom' },
                   { key: 'garage', label: 'Garage' },
                   { key: 'guestBedroom', label: 'Guest Room' },
-                  { key: 'humidor', label: 'Humidor' },
+                  { key: 'office', label: 'Office' },
                   { key: 'outdoor', label: 'Outdoor' },
                 ].map(({ key, label }) => {
                   const temp = weather.temperatures[key];

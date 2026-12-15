@@ -5,10 +5,11 @@ Govee H5100 BLE reader — Monty production service.
 Passively/actively listens for the six H5100 thermo-hygrometer broadcasts,
 decodes temperature/humidity/battery, maps each sensor (by MAC) to its room
 via govee/sensors.json, and writes the latest reading per room to
-data/govee_readings.json for the Express backend to serve.
+data/govee_readings.json for the Express backend to serve. Every 5 minutes
+it also adds one row per room to data/govee_history.db (SQLite) for history.
 
-No cloud, no API key, no pairing — it only listens to advertisements the
-sensors already emit, so it does not disturb the Govee gateway/app.
+No cloud, no API key, no pairing, no Govee gateway: it only listens to
+advertisements the sensors already emit.
 
 Run:  govee/.venv/bin/python govee/govee_reader.py
 Runs forever; intended to be managed by systemd (govee-reader.service).
@@ -17,8 +18,10 @@ import asyncio
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
+import time
 from datetime import datetime
 
 from bleak import BleakScanner
@@ -28,6 +31,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(HERE, "sensors.json")
 OUTPUT_PATH = os.path.join(HERE, "..", "data", "govee_readings.json")
 WRITE_INTERVAL = 15          # seconds between file writes
+# History: one row per room per slot. Rows hold the calibrated values (offsets
+# from sensors.json already applied), so retuning an offset later steps the history.
+HISTORY_PATH = os.environ.get("GOVEE_HISTORY_DB",
+                              os.path.join(HERE, "..", "data", "govee_history.db"))
+HISTORY_INTERVAL = 300       # seconds per slot (5 minutes)
 SCAN_MODE = os.environ.get("GOVEE_SCAN_MODE", "active")  # "active" or "passive"
 # Pin scanning to a specific radio BY MAC (hci numbers shuffle across reboots).
 # Empty = use BlueZ default adapter.
@@ -35,6 +43,9 @@ ADAPTER_MAC = os.environ.get("GOVEE_ADAPTER_MAC", "").upper()
 
 # room -> latest reading dict, kept in memory and flushed to disk periodically
 latest = {}
+# room -> epoch seconds of its latest reading (for the history freshness check;
+# the local-time last_seen string repeats an hour when clocks fall back)
+seen_at = {}
 # MAC(upper) -> sensor info incl. calibration offsets; reloaded each write cycle
 MAC_MAP = {}
 UNKNOWN = set()
@@ -134,6 +145,7 @@ def make_callback():
             "last_seen": datetime.now().isoformat(timespec="seconds"),
         })
         latest[info["room"]] = reading
+        seen_at[info["room"]] = time.time()
     return cb
 
 
@@ -149,8 +161,45 @@ def write_output():
     os.replace(tmp, OUTPUT_PATH)
 
 
+def record_history(slot, now=None):
+    """Add one row per room for this 5-minute slot to the history DB.
+
+    `slot` is epoch seconds floored to HISTORY_INTERVAL; group into local days
+    when querying, not here (epoch seconds have no DST gaps or repeats).
+    A room not heard from within the last slot is skipped, so a dead sensor
+    (or a renamed room's leftover key in `latest`) leaves a gap, not a flat line.
+    INSERT OR IGNORE: a restart within the same slot can't write it twice.
+    Returns the number of fresh rooms (rows already in the slot are left alone).
+    """
+    now = time.time() if now is None else now
+    rows = []
+    for room, r in latest.items():
+        if now - seen_at.get(room, 0) <= HISTORY_INTERVAL:
+            rows.append((slot, room, r.get("temp_f"), r.get("humidity"), r.get("battery")))
+    if not rows:
+        return 0
+    db = sqlite3.connect(HISTORY_PATH, timeout=5)
+    try:
+        # WAL lets the backend read while we write.
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("""CREATE TABLE IF NOT EXISTS readings (
+                        ts       INTEGER NOT NULL,  -- epoch seconds, start of the 5-min slot
+                        room     TEXT    NOT NULL,  -- room key from sensors.json
+                        temp_f   REAL,
+                        humidity REAL,
+                        battery  INTEGER,
+                        PRIMARY KEY (ts, room)
+                      ) WITHOUT ROWID""")
+        with db:
+            db.executemany("INSERT OR IGNORE INTO readings VALUES (?, ?, ?, ?, ?)", rows)
+    finally:
+        db.close()
+    return len(rows)
+
+
 async def writer_loop():
     global MAC_MAP
+    last_slot = None
     while True:
         await asyncio.sleep(WRITE_INTERVAL)
         try:  # hot-reload mapping/calibration edits without a restart
@@ -161,6 +210,13 @@ async def writer_loop():
             write_output()
         except Exception as e:  # never let a write error kill the scanner
             print(f"[error] write failed: {e}", flush=True)
+        slot = int(time.time()) // HISTORY_INTERVAL * HISTORY_INTERVAL
+        if slot != last_slot:
+            last_slot = slot  # one attempt per slot, so a broken DB logs once per 5 min
+            try:  # a history error must never stop the scanner either
+                record_history(slot)
+            except Exception as e:
+                print(f"[error] history write failed: {e}", flush=True)
 
 
 async def main():
@@ -175,7 +231,8 @@ async def main():
         print(f"[warn] adapter {ADAPTER_MAC} not found; falling back to default adapter", flush=True)
     adapter_desc = f"{adapter} ({ADAPTER_MAC})" if adapter else "default adapter"
     print(f"Loaded {len(MAC_MAP)} sensors. Scanning ({SCAN_MODE} mode) on {adapter_desc}. "
-          f"Writing {OUTPUT_PATH} every {WRITE_INTERVAL}s.", flush=True)
+          f"Writing {OUTPUT_PATH} every {WRITE_INTERVAL}s, "
+          f"history to {HISTORY_PATH} every {HISTORY_INTERVAL}s.", flush=True)
 
     scanner = BleakScanner(detection_callback=make_callback(),
                            scanning_mode=SCAN_MODE, adapter=adapter)

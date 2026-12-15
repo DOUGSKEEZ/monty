@@ -540,7 +540,7 @@ function WeatherPage() {
     { key: 'masterBedroom', label: 'Master Bedroom', source: 'Govee Sensor' },
     { key: 'guestBedroom', label: 'Guest Bedroom', source: 'Govee Sensor' },
     { key: 'garage', label: 'Garage', source: 'Govee Sensor' },
-    { key: 'humidor', label: 'Humidor', source: 'Govee Sensor' },
+    { key: 'office', label: 'Office', source: 'Govee Sensor' },
   ];
 
   // Absolute moisture scale, same for every room: dry / comfortable / humid.
@@ -549,9 +549,6 @@ function WeatherPage() {
     const emoji = h <= 30 ? '🏜️' : h <= 60 ? '💧' : '☔️';
     return `${emoji} ${h}% humidity`;
   };
-
-  // The humidor targets ~62-72% RH for cigars; outside that range warrants a ⚠️.
-  const humidorOutOfRange = (humidity) => humidity != null && (humidity < 62 || humidity > 72);
 
   // Render one room card (temperature + humidity + sensor health).
   const renderRoomCard = ({ key, label, source, accent }) => {
@@ -563,9 +560,6 @@ function WeatherPage() {
       <div key={key} className={`${bg} rounded-lg p-4`}>
         <h4 className="text-lg font-medium mb-2 dark:text-white">
           {label}
-          {key === 'humidor' && humidorOutOfRange(humidity) && (
-            <span title="Humidor outside ideal 62-72% RH for cigars"> ⚠️</span>
-          )}
         </h4>
         <p className="text-3xl font-bold dark:text-white">{formatTemp(temp)}°F</p>
         {humidity != null && (
