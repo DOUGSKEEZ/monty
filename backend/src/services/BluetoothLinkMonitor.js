@@ -108,6 +108,19 @@ class BluetoothLinkMonitor {
   }
 
   /**
+   * The codec the speaker's sink is using right now (aptx_hd, aptx, sbc...), or
+   * null when there is no sink. Read fresh: `current` only follows aptX streams
+   * and still says aptx_hd after a fallback to SBC.
+   */
+  async readCodec() {
+    try {
+      return (await this._readSink())?.codec || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Record a link event (codec-fallback | recovered | recovery-failed) for the toast.
    */
   recordEvent(event) {

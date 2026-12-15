@@ -608,6 +608,7 @@ class BluetoothService extends IBluetoothService {
       const match = stdout.match(/RSSI return value:\s*(-?\d+)/);
       if (match) {
         const rssi = parseInt(match[1], 10);
+        const codec = await this.linkMonitor.readCodec();
 
         prometheusMetrics.recordOperation('bluetooth-rssi', true);
 
@@ -615,6 +616,7 @@ class BluetoothService extends IBluetoothService {
           success: true,
           rssi: rssi,
           connected: true,
+          codec,
           message: `RSSI: ${rssi} dBm`
         };
       }

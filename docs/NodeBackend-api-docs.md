@@ -3226,7 +3226,7 @@ Runs the Bluetooth script's `debug` step and checks the system's Bluetooth servi
 
 **Speaker signal strength**
 
-The connected speakers' RSSI from `hcitool rssi`. Answers 200 even when it can't be read: check `success`.
+The connected speakers' RSSI from `hcitool rssi`, plus the audio codec in use. Answers 200 even when it can't be read: check `success`.
 
 **Parameters**
 
@@ -3251,6 +3251,7 @@ The connected speakers' RSSI from `hcitool rssi`. Answers 200 even when it can't
 | `success` | boolean | yes |  |
 | `rssi` | integer, nullable | yes | dBm; null when not connected or unreadable. Example: `-58`. |
 | `connected` | boolean | yes |  |
+| `codec` | string, nullable | no | Only when the RSSI was read: the Bluetooth audio codec PulseAudio is using (`aptx_hd`, `aptx`, `sbc`...); null when the speakers' audio sink isn't up. Example: `aptx_hd`. |
 | `message` | string | yes |  |
 | `error` | string | no | Only when `hcitool` failed |
 | `details` | object | no | Only when the output couldn't be parsed |

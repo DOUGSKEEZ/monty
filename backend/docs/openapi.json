@@ -2545,7 +2545,7 @@
       "get": {
         "tags": ["Bluetooth"],
         "summary": "Speaker signal strength",
-        "description": "The connected speakers' RSSI from `hcitool rssi`. Answers 200 even when it can't be read: check `success`.",
+        "description": "The connected speakers' RSSI from `hcitool rssi`, plus the audio codec in use. Answers 200 even when it can't be read: check `success`.",
         "parameters": [
           { "name": "silent", "in": "query", "description": "`true` keeps the backend's log quiet, for background polling", "schema": { "type": "string", "enum": ["true", "false"] } },
           { "name": "background", "in": "query", "description": "Same as `silent`", "schema": { "type": "string", "enum": ["true", "false"] } }
@@ -2562,6 +2562,7 @@
                     "success": { "type": "boolean" },
                     "rssi": { "type": "integer", "nullable": true, "description": "dBm; null when not connected or unreadable", "example": -58 },
                     "connected": { "type": "boolean" },
+                    "codec": { "type": "string", "nullable": true, "description": "Only when the RSSI was read: the Bluetooth audio codec PulseAudio is using (`aptx_hd`, `aptx`, `sbc`...); null when the speakers' audio sink isn't up", "example": "aptx_hd" },
                     "message": { "type": "string" },
                     "error": { "type": "string", "description": "Only when `hcitool` failed" },
                     "details": {

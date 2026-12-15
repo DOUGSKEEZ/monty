@@ -11,6 +11,32 @@ import JukeboxSection from '../components/Jukebox/JukeboxSection';
 // Backend API base URL (same as api.js)
 const API_BASE_URL = 'http://192.168.10.15:3001/api';
 
+// Station list from a pianobar event: an array of {id, name}, or pianobar's
+// "0) Station Name" text, one per line. Module level: it uses nothing from the page.
+const parseStationList = (stationsData) => {
+  if (Array.isArray(stationsData)) {
+    return stationsData.map((station, index) => ({
+      id: station.id || index.toString(),
+      name: station.name || `Station ${index}`
+    }));
+  }
+  
+  if (typeof stationsData === 'string') {
+    // Parse the station list from pianobar format
+    // Expected format: "0) Station Name\n1) Another Station\n..."
+    const lines = stationsData.split('\n').filter(line => line.trim());
+    return lines.map(line => {
+      const match = line.match(/^(\d+)\)\s+(.+)$/);
+      if (match) {
+        return { id: match[1], name: match[2] };
+      }
+      return null;
+    }).filter(Boolean);
+  }
+  
+  return [];
+};
+
 function PianobarPage() {
   // Get state from context
   const { pianobar, bluetooth, jukebox, activeSource, actions } = useAppContext();
@@ -687,32 +713,6 @@ function PianobarPage() {
     }
   }, [bluetooth.connectionInProgress, bluetooth.isConnected, bluetoothProgress, bluetoothProgressComplete]);
 
-
-  // Helper function to parse station list
-  const parseStationList = (stationsData) => {
-    if (Array.isArray(stationsData)) {
-      return stationsData.map((station, index) => ({
-        id: station.id || index.toString(),
-        name: station.name || `Station ${index}`
-      }));
-    }
-    
-    if (typeof stationsData === 'string') {
-      // Parse the station list from pianobar format
-      // Expected format: "0) Station Name\n1) Another Station\n..."
-      const lines = stationsData.split('\n').filter(line => line.trim());
-      return lines.map(line => {
-        const match = line.match(/^(\d+)\)\s+(.+)$/);
-        if (match) {
-          return { id: match[1], name: match[2] };
-        }
-        return null;
-      }).filter(Boolean);
-    }
-    
-    return [];
-  };
-  
   // Start the player
   const handleStartPlayer = async () => {
     // Prevent rapid clicking
@@ -1193,19 +1193,21 @@ function PianobarPage() {
               {/* Bluetooth Signal Strength Icon */}
               <BluetoothSignalStrength mode="icon" />
             </div>
-            {/* WebSocket connection indicator + RSSI text */}
+            {/* WebSocket connection indicator + RSSI text. On phones each group
+                stacks on purpose (Live / updates, -37 dBm / aptX HD, 📌 BT / Pinned):
+                nowrap + a phone-only <br> keeps each group as wide as its longest line */}
             <div className="flex items-center mt-1">
               <div
-                className={`w-2 h-2 rounded-full mr-2 ${wsConnected ? 'bg-green-500' : 'bg-red-500'}`}
+                className={`w-2 h-2 rounded-full mr-2 shrink-0 ${wsConnected ? 'bg-green-500' : 'bg-red-500'}`}
                 title={wsConnected ? 'WebSocket connected' : 'WebSocket disconnected'}
               />
-              <span className="text-xs text-gray-400 dark:text-gray-500">
-                {wsConnected ? 'Live updates' : 'Polling updates'}
+              <span className="text-xs text-gray-400 dark:text-gray-500 whitespace-nowrap leading-tight">
+                {wsConnected ? 'Live' : 'Polling'}<br className="sm:hidden" /> updates
               </span>
               {/* Bluetooth Signal Strength Text */}
               <BluetoothSignalStrength mode="text" />
               {keepBtConnected && (
-                <span className="text-xs text-blue-500 ml-2">📌 BT Pinned</span>
+                <span className="text-xs text-blue-500 ml-3 whitespace-nowrap leading-tight">📌 BT<br className="sm:hidden" /> Pinned</span>
               )}
             </div>
           </div>

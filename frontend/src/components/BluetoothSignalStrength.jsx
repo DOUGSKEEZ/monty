@@ -11,7 +11,7 @@ const API_BASE_URL = 'http://192.168.10.15:3001/api';
  * - Polls backend every 2 seconds when page is visible
  * - Pauses polling when page is hidden (tab switched/minimized)
  * - Shows signal bars based on strength thresholds
- * - Displays RSSI value in dBm
+ * - Displays RSSI value in dBm, plus the audio codec (aptX HD, SBC...)
  *
  * @param {string} mode - "icon" to show only icon, "text" to show only text, "both" for both
  */
@@ -19,6 +19,7 @@ const API_BASE_URL = 'http://192.168.10.15:3001/api';
 // Shared state across all component instances (module-level)
 let sharedRssi = null;
 let sharedIsConnected = false;
+let sharedCodec = null;
 let subscribers = [];
 let intervalId = null;
 let isVisible = true;
@@ -33,15 +34,17 @@ const fetchRSSI = async () => {
       // Update shared state
       sharedRssi = data.rssi;
       sharedIsConnected = data.connected;
+      sharedCodec = data.codec ?? null;
 
       // Notify all subscribers
-      subscribers.forEach(callback => callback(data.rssi, data.connected));
+      subscribers.forEach(callback => callback(data.rssi, data.connected, sharedCodec));
     }
   } catch (error) {
     console.warn('Failed to fetch RSSI:', error);
     sharedRssi = null;
     sharedIsConnected = false;
-    subscribers.forEach(callback => callback(null, false));
+    sharedCodec = null;
+    subscribers.forEach(callback => callback(null, false, null));
   }
 };
 
@@ -84,15 +87,22 @@ const handleVisibilityChange = () => {
   }
 };
 
+// PulseAudio codec names -> what to show. SBC is the plain Bluetooth codec the
+// link monitor falls back to when the link can't carry aptX HD.
+const CODEC_LABELS = { aptx_hd: 'aptX HD', aptx: 'aptX', sbc: 'SBC', sbc_xq: 'SBC XQ', aac: 'AAC', ldac: 'LDAC' };
+const HD_CODECS = ['aptx_hd', 'ldac'];
+
 function BluetoothSignalStrength({ mode = 'both' }) {
   const [rssi, setRssi] = useState(sharedRssi);
   const [isConnected, setIsConnected] = useState(sharedIsConnected);
+  const [codec, setCodec] = useState(sharedCodec);
 
   useEffect(() => {
     // Create subscriber callback
-    const updateState = (newRssi, newIsConnected) => {
+    const updateState = (newRssi, newIsConnected, newCodec) => {
       setRssi(newRssi);
       setIsConnected(newIsConnected);
+      setCodec(newCodec);
     };
 
     // Add this component as a subscriber
@@ -176,6 +186,24 @@ function BluetoothSignalStrength({ mode = 'both' }) {
     );
   };
 
+  // Codec next to the dBm: HD in green, anything else in orange so a
+  // fallback to SBC stands out. Phones stack it under the dBm (no dot), so the
+  // group is only as wide as "-37 dBm"; sm and up keep one line with a dot.
+  const renderCodec = () => codec && (
+    <>
+      <span className="hidden sm:inline"> · </span>
+      <br className="sm:hidden" />
+      <span
+        className={HD_CODECS.includes(codec)
+          ? 'text-green-600 dark:text-green-400'
+          : 'text-orange-600 dark:text-orange-400'}
+        title="Bluetooth audio codec"
+      >
+        {CODEC_LABELS[codec] || codec}
+      </span>
+    </>
+  );
+
   // Don't render if not connected
   if (!isConnected || rssi === null) {
     return null;
@@ -192,8 +220,8 @@ function BluetoothSignalStrength({ mode = 'both' }) {
 
   if (mode === 'text') {
     return (
-      <span className="text-xs text-gray-500 font-mono ml-3">
-        {rssi} dBm
+      <span className="text-xs text-gray-500 font-mono ml-3 whitespace-nowrap leading-tight">
+        {rssi} dBm{renderCodec()}
       </span>
     );
   }
@@ -201,8 +229,8 @@ function BluetoothSignalStrength({ mode = 'both' }) {
   // Default: both icon and text
   return (
     <div className="flex items-center space-x-2 ml-4">
-      <span className="text-xs text-gray-500 font-mono">
-        {rssi} dBm
+      <span className="text-xs text-gray-500 font-mono whitespace-nowrap leading-tight">
+        {rssi} dBm{renderCodec()}
       </span>
       {renderSignalIcon()}
     </div>
