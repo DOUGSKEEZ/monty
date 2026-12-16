@@ -438,8 +438,10 @@ class SchedulerService {
     try {
       const response = await fetch(url, {
         method: 'POST',
-        // Vivaldi answers only after CLio writes the message (~7 s), so 5 s logged false failures
-        signal: AbortSignal.timeout(10000)
+        // Vivaldi replies on receipt (~10 ms) and writes the gong in the background,
+        // so a timeout here means samwise is down. "accepted" doesn't mean the gong
+        // went out: Vivaldi's own log records skips and failures.
+        signal: AbortSignal.timeout(5000)
       });
       const data = await response.json();
       logger.info(`Vivaldi GONG triggered: ${sceneType} → ${data.status}`);
