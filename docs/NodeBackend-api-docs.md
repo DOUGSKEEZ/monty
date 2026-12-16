@@ -23,7 +23,7 @@ Contact: Monty Home Automation
 - **Weather** (7 routes): Weather data and forecasts
 - **Scheduler** (25 routes): Automated scene scheduling and wake-up alarms
 - **Bluetooth** (10 routes): Bluetooth speaker connectivity
-- **Pianobar** (23 routes): Pandora music through Pianobar. The backend controls Pianobar by writing keys to its control pipe (`~/.config/pianobar/ctl`), and Pianobar's event hook reports songs and stations back. Live updates come over a WebSocket at `/api/pianobar/ws`, shared with the Jukebox. On connect the server sends the current `status` and `bluetooth` link state, then pushes Pianobar's `status`, `song`, `love`, `stations` and `history` messages, `bluetooth` link changes, the Jukebox's `song`, `playback-progress`, `queue-updated`, `save-complete` and `save-failed`, `source-killed` when one player stops the other, and a `ping` keepalive. A client may send `ping` (answered with `pong`), and `subscribe-progress` or `unsubscribe-progress` for the Jukebox's progress.
+- **Pianobar** (25 routes): Pandora music through Pianobar. The backend controls Pianobar by writing keys to its control pipe (`~/.config/pianobar/ctl`), and Pianobar's event hook reports songs and stations back. Live updates come over a WebSocket at `/api/pianobar/ws`, shared with the Jukebox. On connect the server sends the current `status` and `bluetooth` link state, then pushes Pianobar's `status`, `song`, `love`, `stations` and `history` messages, `bluetooth` link changes, the Jukebox's `song`, `playback-progress`, `queue-updated`, `save-complete` and `save-failed`, `source-killed` when one player stops the other, and a `ping` keepalive. A client may send `ping` (answered with `pong`), and `subscribe-progress` or `unsubscribe-progress` for the Jukebox's progress.
 - **Jukebox** (20 routes): YouTube and local-library playback through mpv, with a saved-song library and a play queue
 - **Cameras** (7 routes): Read-only access to the camera system: cameras, health, battery, events, clips and recordings. Live video is not a REST route: it is a WebSocket at `/api/cameras/ws?src=<camera id>` (go2rtc's signalling), open only to Monty's own pages.
 - **Plugs** (3 routes): Shelly smart plugs on the home network (the LED trees): on/off, power draw, and switching. A plug with an `onScene` turns on when that scene runs, which Away skips. A plug with an `offTime` turns off at that time every day, Away or not. Plug addresses stay in the backend's private config.
@@ -3719,6 +3719,104 @@ Writes `s` and the station's number to the control pipe.
 | `error` | string | no | What went wrong |
 
 **400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### GET /api/pianobar/default-station
+
+**Default station**
+
+The station Pianobar plays first when it starts: the active `autostart_station` line in its config. Scheduled music starts Pianobar without picking a station, so this is what it plays too. Pianobar only shows a station's ID when the station starts playing, so Monty learns IDs from Pianobar's output as stations play and keeps them in `data/cache/pianobar_station_ids.json`; each call adds any new ones.
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | The default station |
+| 500 | The ID cache couldn't be written |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `id` | string, nullable | yes | Pandora station ID; null when the config has no active `autostart_station` line. Example: `123456789012345678`. |
+| `name` | string, nullable | yes | Null when Monty hasn't seen that ID play. Example: `Example Radio`. |
+| `known` | array | yes | Names of the stations whose ID Monty knows: only these can be made the default. Example: `["Example Radio","Another Radio"]`. |
+| `known[]` | string |  |  |
+
+**500** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+### POST /api/pianobar/default-station
+
+**Set the default station**
+
+Makes a station the one Pianobar plays first, from Pianobar's next start. Rewrites only the `autostart_station` lines in Pianobar's config: the active one is commented out, and the chosen station's line is uncommented, or added with a `#Name Autostart` label.
+
+**Request body** (required)
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | The station's name, as in `GET /api/pianobar/stations`. Example: `Example Radio`. |
+
+**Responses**
+
+| Code | Description |
+| --- | --- |
+| 200 | Saved |
+| 400 | No `name` |
+| 404 | Monty hasn't seen the station play, so it doesn't know its ID |
+| 500 | The config couldn't be read or written |
+
+**200** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `success` | boolean | yes | Example: `true`. |
+| `id` | string | yes | Example: `123456789012345678`. |
+| `name` | string | yes | Example: `Example Radio`. |
+
+**400** response:
+
+`application/json`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| (body) | object · ErrorResponse |  |  |
+| `success` | boolean | yes | Example: `false`. |
+| `error` | string | yes | What went wrong |
+
+**404** response:
 
 `application/json`
 

@@ -23,6 +23,7 @@ const { createActualPianobarService } = require('../utils/ServiceFactory');
 
 // Import ServiceRegistry to access WebSocket service
 const serviceRegistry = require('../utils/ServiceRegistry');
+const stationDefault = require('../services/PianobarStationDefault');
 
 // Defer creation of command interface until first use
 let commandInterface = null;
@@ -823,6 +824,40 @@ router.post('/select-station', async (req, res) => {
     res.json(result);
   } catch (error) {
     logger.error(`Error selecting station: ${error.message}`);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// Default station: what Pianobar plays first when it starts (its config's
+// autostart_station), including scheduled music. IDs are learned from Pianobar's
+// output as stations play; `known` lists the stations whose ID Monty has seen.
+router.get('/default-station', (req, res) => {
+  try {
+    const ids = stationDefault.learnIds();
+    const { id, name } = stationDefault.readDefault(ids);
+    res.json({ success: true, id, name, known: Object.keys(ids) });
+  } catch (error) {
+    logger.error(`Error reading the default station: ${error.message}`);
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+router.post('/default-station', (req, res) => {
+  const name = req.body?.name;
+  if (typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ success: false, error: 'Missing name' });
+  }
+  try {
+    const result = stationDefault.setDefault(name);
+    if (!result) {
+      return res.status(404).json({
+        success: false,
+        error: `Monty hasn't seen "${name}" play yet, so it doesn't know its ID: play it once, then try again`
+      });
+    }
+    res.json({ success: true, id: result.id, name: result.name });
+  } catch (error) {
+    logger.error(`Error setting the default station: ${error.message}`);
     res.status(500).json({ success: false, error: error.message });
   }
 });

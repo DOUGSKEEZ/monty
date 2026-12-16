@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAppContext } from '../utils/AppContext';
-import { jukeboxApi, bluetoothApi } from '../utils/api';
+import { jukeboxApi, bluetoothApi, pianobarApi } from '../utils/api';
 import BluetoothSignalStrength from '../components/BluetoothSignalStrength';
 import ModeSelector from '../components/ModeSelector';
 import NowPlaying from '../components/shared/NowPlaying';
@@ -11,14 +11,19 @@ import JukeboxSection from '../components/Jukebox/JukeboxSection';
 // Backend API base URL (same as api.js)
 const API_BASE_URL = 'http://192.168.10.15:3001/api';
 
-// Station list from a pianobar event: an array of {id, name}, or pianobar's
-// "0) Station Name" text, one per line. Module level: it uses nothing from the page.
+// Five-point star outline (Heroicons, MIT) for the default-station button.
+const STAR_PATH = 'M11.48 3.499a.562.562 0 0 1 1.04 0l2.125 5.111a.563.563 0 0 0 .475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 0 0-.182.557l1.285 5.385a.562.562 0 0 1-.84.61l-4.725-2.885a.562.562 0 0 0-.586 0L6.982 20.54a.562.562 0 0 1-.84-.61l1.285-5.386a.562.562 0 0 0-.182-.557l-4.204-3.602a.562.562 0 0 1 .321-.988l5.518-.442a.563.563 0 0 0 .475-.345L11.48 3.5Z';
+
+// Station list from a pianobar event: an array of names (what the backend sends
+// at login), an array of {id, name}, or pianobar's "0) Station Name" text, one
+// per line. Module level: it uses nothing from the page.
 const parseStationList = (stationsData) => {
   if (Array.isArray(stationsData)) {
-    return stationsData.map((station, index) => ({
-      id: station.id || index.toString(),
-      name: station.name || `Station ${index}`
-    }));
+    return stationsData.map((station, index) => (
+      typeof station === 'string'
+        ? { id: index.toString(), name: station }
+        : { id: station.id || index.toString(), name: station.name || `Station ${index}` }
+    ));
   }
   
   if (typeof stationsData === 'string') {
@@ -43,6 +48,10 @@ function PianobarPage() {
   
   // Component state
   const [selectedStation, setSelectedStation] = useState('');
+  // ⭐ default station (pianobar's autostart_station): { id, name, known } from the backend
+  const [defaultStation, setDefaultStation] = useState(null);
+  const [defaultError, setDefaultError] = useState('');
+  const [justStarred, setJustStarred] = useState(false);
   const [keepBtConnected, setKeepBtConnected] = useState(false);
   const [showOperationMessage, setShowOperationMessage] = useState(false);
   const [operationMessage, setOperationMessage] = useState('');
@@ -842,6 +851,48 @@ function PianobarPage() {
     }
   };
   
+  // The ⭐ default station. IDs are learned as stations play, so re-read it
+  // when the station changes.
+  const loadDefaultStation = async () => {
+    try {
+      setDefaultStation(await pianobarApi.getDefaultStation());
+    } catch (error) {
+      console.warn('Failed to load the default station:', error);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    pianobarApi.getDefaultStation()
+      .then((data) => { if (!cancelled) setDefaultStation(data); })
+      .catch((error) => console.warn('Failed to load the default station:', error));
+    return () => { cancelled = true; };
+  }, [trackInfo.stationName, pianobar.stations?.length]);
+
+  const handleSetDefault = async () => {
+    const name = pianobar.stations?.[selectedStation];
+    if (!name) return;
+    setDefaultError('');
+    try {
+      const result = await pianobarApi.setDefaultStation(name);
+      // Fill the star now; the reload below confirms it from the config.
+      setDefaultStation((prev) => ({ ...prev, id: result.id, name: result.name }));
+      setJustStarred(true);
+      setTimeout(() => setJustStarred(false), 800);
+      loadDefaultStation();
+    } catch (error) {
+      setDefaultError(error.message);
+    }
+  };
+
+  // The star can be filled only for the station that's playing: playing it is
+  // what teaches Monty its ID, and it keeps the rule simple to read.
+  const selectedName = pianobar.stations?.[selectedStation] || '';
+  const playingName = trackInfo.stationName || pianobar.status?.station || '';
+  const selectedIsDefault = !!selectedName && selectedName === defaultStation?.name;
+  const canSetDefault = isPlayerOn() && !selectedIsDefault && selectedName === playingName
+    && (defaultStation?.known || []).includes(selectedName);
+
   // Play/pause
   const handlePlayPause = async () => {
     if (!isPlayerOn()) return;
@@ -1438,12 +1489,14 @@ function PianobarPage() {
                     <select
                       className={`block w-full p-2 border rounded dark:bg-gray-700 dark:text-white dark:border-gray-600 ${!isPlayerOn() ? 'bg-gray-100 dark:bg-gray-800' : ''}`}
                       value={selectedStation}
-                      onChange={(e) => setSelectedStation(e.target.value)}
+                      onChange={(e) => { setSelectedStation(e.target.value); setDefaultError(''); }}
                       disabled={!isPlayerOn() || pianobar.loading || !Array.isArray(pianobar.stations) || pianobar.stations.length === 0}
                     >
                       <option value="" className="dark:bg-gray-700">Select a station...</option>
                       {Array.isArray(pianobar.stations) && pianobar.stations.map((stationName, index) => (
-                        <option key={index} value={index} className="dark:bg-gray-700">{stationName}</option>
+                        <option key={index} value={index} className="dark:bg-gray-700">
+                          {stationName === defaultStation?.name ? `⭐ ${stationName}` : stationName}
+                        </option>
                       ))}
                     </select>
                     <button
@@ -1457,12 +1510,49 @@ function PianobarPage() {
                     >
                       Change
                     </button>
+                    {/* Default-station star: filled = this station plays first
+                        whenever the player starts. Only the playing station's
+                        empty star lights up on hover and can be clicked. */}
+                    <button
+                      onClick={handleSetDefault}
+                      disabled={!canSetDefault}
+                      aria-label={selectedIsDefault ? 'This is the default station' : 'Make this the default station'}
+                      title={
+                        selectedIsDefault ? 'Default: plays first whenever the player starts, scheduled music included'
+                        : canSetDefault ? 'Make this the default: it plays first whenever the player starts'
+                        : 'Play this station to make it the default'
+                      }
+                      className={`group relative shrink-0 flex items-center justify-center px-1 ${canSetDefault ? 'cursor-pointer' : 'cursor-default'}`}
+                    >
+                      {justStarred && (
+                        <svg aria-hidden="true" viewBox="0 0 24 24" className="absolute w-7 h-7 fill-amber-400 motion-safe:animate-ping">
+                          <path d={STAR_PATH} />
+                        </svg>
+                      )}
+                      <svg
+                        aria-hidden="true"
+                        viewBox="0 0 24 24"
+                        strokeWidth="1.5"
+                        strokeLinejoin="round"
+                        className={`relative w-7 h-7 transition duration-300 ${justStarred ? 'motion-safe:scale-125' : ''} ${
+                          selectedIsDefault
+                            ? 'fill-amber-400 stroke-amber-500'
+                            : `fill-transparent stroke-gray-400 dark:stroke-gray-500 ${canSetDefault ? 'group-hover:fill-amber-400 group-hover:stroke-amber-500' : ''}`
+                        }`}
+                      >
+                        <path d={STAR_PATH} />
+                      </svg>
+                    </button>
                   </div>
                   {/* Show current station count */}
                   {isPlayerOn() && Array.isArray(pianobar.stations) && pianobar.stations.length > 0 && (
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
                       {pianobar.stations.length} station{pianobar.stations.length !== 1 ? 's' : ''} available
+                      {defaultStation?.id && ` · Default: ${defaultStation.name || "a station Monty hasn't seen play yet"}`}
                     </p>
+                  )}
+                  {defaultError && (
+                    <p className="text-xs mt-1 text-red-600 dark:text-red-400">{defaultError}</p>
                   )}
                 </div>
               )}

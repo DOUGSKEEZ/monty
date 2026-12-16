@@ -224,6 +224,7 @@ const PLAN = {
   'GET /api/pianobar/history': { calls: [{}] },
   'GET /api/pianobar/state': { calls: [{}] },
   'GET /api/pianobar/stations': { calls: [{}, { query: { silent: 'true' } }] },
+  'GET /api/pianobar/default-station': { calls: [{}] },
   'GET /api/pianobar/health': { calls: [{}] },
   'GET /api/pianobar/debug-events': { calls: [{}] },
   'GET /api/pianobar/current-track': { calls: [{}] },

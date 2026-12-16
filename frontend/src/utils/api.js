@@ -558,6 +558,25 @@ export const pianobarApi = {
       method: 'POST',
       body: JSON.stringify({ stationId }),
     }),
+
+  /**
+   * The station Pianobar plays first when it starts, and which stations' IDs
+   * Monty knows (only those can be made the default)
+   * @returns {Promise<Object>} - { id, name, known }
+   */
+  getDefaultStation: () =>
+    fetchApi('/pianobar/default-station', {}, true),
+
+  /**
+   * Make a station the one Pianobar plays first, from its next start
+   * @param {string} name - Station name, as in the station list
+   * @returns {Promise<Object>} - { id, name }; throws with the reason if Monty doesn't know its ID
+   */
+  setDefaultStation: (name) =>
+    fetchApi('/pianobar/default-station', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
   
   /**
    * Send a raw command to pianobar

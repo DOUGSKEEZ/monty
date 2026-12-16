@@ -79,6 +79,7 @@ data/shade_interventions.jsonl
 # Cache files
 **/cache/api_usage.json
 **/cache/pianobar_stations.json
+**/cache/pianobar_station_ids.json
 **/cache/pianobar_status.json
 **/cache/pianobar_history.json
 **/cache/sun_times_cache.json

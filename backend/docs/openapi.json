@@ -2980,6 +2980,85 @@
         }
       }
     },
+    "/api/pianobar/default-station": {
+      "get": {
+        "tags": ["Pianobar"],
+        "summary": "Default station",
+        "description": "The station Pianobar plays first when it starts: the active `autostart_station` line in its config. Scheduled music starts Pianobar without picking a station, so this is what it plays too. Pianobar only shows a station's ID when the station starts playing, so Monty learns IDs from Pianobar's output as stations play and keeps them in `data/cache/pianobar_station_ids.json`; each call adds any new ones.",
+        "responses": {
+          "200": {
+            "description": "The default station",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "id", "name", "known"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "id": { "type": "string", "nullable": true, "description": "Pandora station ID; null when the config has no active `autostart_station` line", "example": "123456789012345678" },
+                    "name": { "type": "string", "nullable": true, "description": "Null when Monty hasn't seen that ID play", "example": "Example Radio" },
+                    "known": { "type": "array", "items": { "type": "string" }, "description": "Names of the stations whose ID Monty knows: only these can be made the default", "example": ["Example Radio", "Another Radio"] }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The ID cache couldn't be written",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Pianobar"],
+        "summary": "Set the default station",
+        "description": "Makes a station the one Pianobar plays first, from Pianobar's next start. Rewrites only the `autostart_station` lines in Pianobar's config: the active one is commented out, and the chosen station's line is uncommented, or added with a `#Name Autostart` label.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "description": "The station's name, as in `GET /api/pianobar/stations`", "example": "Example Radio" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["success", "id", "name"],
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "id": { "type": "string", "example": "123456789012345678" },
+                    "name": { "type": "string", "example": "Example Radio" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No `name`",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Monty hasn't seen the station play, so it doesn't know its ID",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "500": {
+            "description": "The config couldn't be read or written",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
     "/api/pianobar/refresh-stations": {
       "post": {
         "tags": ["Pianobar"],
