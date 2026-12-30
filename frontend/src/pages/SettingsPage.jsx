@@ -185,7 +185,7 @@ function SettingsPage() {
   }, []); // Mount-only: intentionally run once to initialize page
 
   // Load Arduino status
-  const loadArduinoStatus = async () => {
+  async function loadArduinoStatus() {
     try {
       const response = await fetch('http://192.168.10.15:8000/health');
       const health = await response.json();
@@ -1447,8 +1447,9 @@ function SettingsPage() {
               
               {arduinoStatus.connected && arduinoStatus.lastCommand && (
                 <p className="text-xs text-gray-600 dark:text-gray-300">
-                  Last command: {new Date(arduinoStatus.lastCommand + 'Z').toLocaleString("en-US", { 
-                    timeZone: timezoneSettings.current,
+                  {/* ShadeCommander sends server-local time with no offset: read and show it as
+                      local (no 'Z', no timeZone), keeping 3 of its 6 fraction digits for Safari */}
+                  Last command: {new Date(arduinoStatus.lastCommand.slice(0, 23)).toLocaleString("en-US", {
                     year: 'numeric',
                     month: 'numeric', 
                     day: 'numeric',
