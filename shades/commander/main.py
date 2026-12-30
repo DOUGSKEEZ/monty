@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 
 # Import our routers
 from commander.routers import shades, health, scenes
-from commander.interface.arduino_whisperer import cleanup_arduino_connection, force_arduino_reconnect
+from commander.interface.arduino_whisperer import cleanup_arduino_connection, force_arduino_reconnect, start_arduino_port_watcher
 
 # Configure logging
 logging.basicConfig(
@@ -36,6 +36,9 @@ async def lifespan(app: FastAPI):
             logger.warning("⚠️ Arduino connection failed on startup - will retry on first command")
     except Exception as e:
         logger.error(f"❌ Arduino startup connection error: {e}")
+    
+    # Watch the port's device file: a replugged (or late-plugged) board reconnects by itself
+    start_arduino_port_watcher()
     
     logger.info("🚀 ShadeCommander ready to receive commands!")
     

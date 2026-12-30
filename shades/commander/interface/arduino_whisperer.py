@@ -1,13 +1,21 @@
 import asyncio
 import glob
 import logging
+import os
 import serial
+import termios
 import time
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any
 import threading
 
 logger = logging.getLogger(__name__)
+
+# Errors that mean the port itself is gone, not a slow Arduino. Unplugging the board gives
+# Errno 5 from the buffer flush (termios.error, which is not an OSError) and the board comes
+# back under a new name (ttyACM0 -> ttyACM1). A write timeout is handled before these.
+PORT_GONE_ERRORS = (termios.error, OSError, serial.SerialException)
+RECONNECT_COOLDOWN_S = 30  # after a failed reconnect, so an unplugged board can't stall every command
 
 class SmartArduinoConnection:
     """
@@ -27,7 +35,10 @@ class SmartArduinoConnection:
         self.last_health_check: Optional[datetime] = None
         self.connection_lock = threading.Lock()
         self.last_command_time: Optional[float] = None  # Track timing between commands
-        
+        self._reconnect_task: Optional[asyncio.Task] = None  # one auto-reconnect at a time
+        self._reconnect_failed_at: Optional[float] = None
+        self._watcher_task: Optional[asyncio.Task] = None
+
         # Health check every hour (much more reasonable than 5-10 minutes!)
         self.health_check_interval = timedelta(hours=1)
         
@@ -233,13 +244,98 @@ class SmartArduinoConnection:
         - Assume Arduino is connected
         - Silent failure on errors
         
+        If the port itself is gone (the Arduino was unplugged and plugged back in),
+        reconnect once and re-send this command. That first press takes about 5 s.
+
         Args:
             command: Command string to send
             timeout: Response timeout in seconds (default 200ms)
-            
+
         Returns:
             Dict with success status and response data
         """
+        if self.serial_connection is None or self._reconnect_in_progress():
+            await self._auto_reconnect("no open Arduino port")
+
+        result = await self._send_once(command)
+        if result.pop("port_gone", False) and await self._auto_reconnect(result["error"]):
+            result = await self._send_once(command)
+            result.pop("port_gone", None)
+        return result
+
+    def _reconnect_in_progress(self) -> bool:
+        return self._reconnect_task is not None and not self._reconnect_task.done()
+
+    @staticmethod
+    def _serial_devices_present() -> bool:
+        """Is any serial device plugged in at all? (A file listing, no serial traffic.)"""
+        return bool(glob.glob('/dev/ttyACM*') or glob.glob('/dev/ttyUSB*'))
+    
+    def _start_reconnect(self, reason: str, force: bool = False) -> Optional[asyncio.Task]:
+        """
+        Start a reconnect, or return the one already running. Returns None when nothing is
+        plugged in, or in the cooldown after a board that was there didn't answer; force
+        (the Reconnect button, startup) skips both. It runs in a thread because it is ~5 s
+        of sleeps, and it holds connection_lock, so it must never be started with the lock held.
+        """
+        if not self._reconnect_in_progress():
+            if not force:
+                if not self._serial_devices_present():
+                    return None  # unplugged: no attempt, and no cooldown to block the replug
+                if (self._reconnect_failed_at is not None
+                        and time.time() - self._reconnect_failed_at < RECONNECT_COOLDOWN_S):
+                    return None
+            logger.warning(f"🔌 Reconnecting to Arduino ({reason})...")
+            self._reconnect_task = asyncio.create_task(self._run_reconnect())
+        return self._reconnect_task
+
+    async def _auto_reconnect(self, reason: str) -> bool:
+        """Reconnect and wait for it. Commands that arrive meanwhile wait for the same attempt."""
+        task = self._start_reconnect(reason)
+        if task is None:
+            return False
+        # shield: when Latest Command Wins cancels the waiting command, the reconnect carries on
+        return await asyncio.shield(task)
+
+    async def _run_reconnect(self) -> bool:
+        try:
+            ok = await asyncio.to_thread(self._establish_connection)
+        except Exception as e:
+            logger.error(f"❌ Arduino auto-reconnect error: {e}")
+            ok = False
+        if ok:
+            self._reconnect_failed_at = None
+        elif self._serial_devices_present():
+            # A board is there but didn't answer: wait before resetting it again
+            self._reconnect_failed_at = time.time()
+            logger.error(f"💥 Arduino reconnect failed - next try in {RECONNECT_COOLDOWN_S} s")
+        else:
+            self._reconnect_failed_at = None  # nothing plugged in: try as soon as it's back
+            logger.warning("🔌 Arduino reconnect failed: no serial device plugged in")
+        return ok
+    
+    def start_port_watcher(self, interval: float = 2.0) -> None:
+        """Start the background port watcher. Call once, inside the running event loop."""
+        if self._watcher_task is None or self._watcher_task.done():
+            self._watcher_task = asyncio.create_task(self._watch_port(interval))
+    
+    async def _watch_port(self, interval: float) -> None:
+        """
+        Every 2 s, check that the port's device file is still there (a file check, no serial
+        traffic, so it can't block a transmission or reset the board). A replugged board is
+        reconnected within seconds, before anyone presses a shade.
+        """
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                if not self.port_present():
+                    gone = "no open port" if self.serial_connection is None else "device file gone"
+                    self._start_reconnect(f"port watcher: {gone}")
+            except Exception as e:
+                logger.error(f"❌ Arduino port watcher error: {e}")
+
+    async def _send_once(self, command: str) -> Dict[str, Any]:
+        """One write on the current port. Sets port_gone when the port itself is broken."""
         # Fast-fail if no cached connection exists
         if not self.serial_connection:
             logger.warning(f"❌ No Arduino connection available for fire-and-forget command: {command}")
@@ -326,7 +422,8 @@ class SmartArduinoConnection:
                         "success": False,
                         "error": f"Serial write error: {str(e)}",
                         "port": self.current_port,
-                        "command": command
+                        "command": command,
+                        "port_gone": isinstance(e, PORT_GONE_ERRORS)
                     }
             finally:
                 self.connection_lock.release()
@@ -335,8 +432,8 @@ class SmartArduinoConnection:
             # Silent failure - just log debug and continue
             logger.debug(f"🔇 Fire-and-forget command '{command}' failed silently: {e}")
             
-            # Don't reset connection on single command failure in fire-and-forget mode
-            # Let the health check handle connection issues
+            # Don't reset connection here: this is a lock problem, not a dead port.
+            # A dead port is caught at the write and reconnected in send_command_fast.
             
             return {
                 "success": False,
@@ -348,17 +445,26 @@ class SmartArduinoConnection:
     def get_status(self) -> Dict[str, Any]:
         """Get current connection status"""
         return {
-            "connected": self.serial_connection is not None,
+            "connected": self.port_present(),
             "port": self.current_port,
             "last_successful_command": self.last_successful_command.isoformat() if self.last_successful_command else None,
             "last_health_check": self.last_health_check.isoformat() if self.last_health_check else None,
             "next_health_check": (self.last_health_check + self.health_check_interval).isoformat() if self.last_health_check else None
         }
     
+    def port_present(self) -> bool:
+        """
+        Cheap check that our port is still the board: its device file still exists.
+        No serial traffic, so it can't interrupt a transmission or reset the Uno. Unplugging
+        removes the file even while we hold it open, and the board returns under a new name.
+        """
+        return (self.serial_connection is not None and self.current_port is not None
+                and os.path.exists(self.current_port))
+
     async def reconnect(self) -> bool:
-        """Force a reconnection (useful for testing or manual recovery)"""
+        """Force a reconnection (Reconnect button, startup). Joins one already running."""
         logger.info("🔄 Manual reconnection requested...")
-        return self._establish_connection()
+        return await asyncio.shield(self._start_reconnect("manual", force=True))
     
     def close(self):
         """Clean shutdown of connection"""
@@ -664,6 +770,11 @@ async def send_shade_command(shade_id: int, command: str) -> Dict[str, Any]:
 async def get_arduino_status() -> Dict[str, Any]:
     """Get Arduino connection status for monitoring"""
     return arduino_connection.get_status()
+
+
+def start_arduino_port_watcher():
+    """Call once at startup, inside the event loop: reconnects a replugged board by itself"""
+    arduino_connection.start_port_watcher()
 
 
 async def force_arduino_reconnect() -> Dict[str, Any]:
