@@ -79,7 +79,12 @@ class NotificationService {
         }
         results[platform] = { success: true, ...result };
       } catch (error) {
-        logger.error(`Failed to send ${platform} notification:`, error.message);
+        // Reason in the message itself: the console format prints only the message, so a
+        // second argument never reached the journal. A network error's code sits in cause,
+        // or in cause.errors when Node tried several addresses (IPv6 then IPv4).
+        const codes = [error.cause?.code, ...(error.cause?.errors || []).map(e => e.code)].filter(Boolean);
+        const reason = codes.length ? `${error.message} (${[...new Set(codes)].join(', ')})` : error.message;
+        logger.error(`Failed to send ${platform} notification: ${reason}`);
         results[platform] = { success: false, error: error.message };
       }
     });
@@ -183,14 +188,17 @@ class NotificationService {
   async sendPagerDuty(title, message, severity, metadata) {
     const config = this.config.pagerduty;
     
-    // Map severity to PagerDuty event action
-    const eventAction = ['critical', 'error'].includes(severity) ? 'trigger' : 'trigger';
-    
+    // PagerDuty severities are critical/error/warning/info; 'success' isn't one, which is the
+    // likely reason every recovery failed (the reply was never logged). A recovery resolves
+    // the incident instead. One fixed dedup_key keeps a single ShadeCommander incident:
+    // repeat alerts (extended outage) join it, and the resolve closes it.
     const payload = {
       routing_key: config.integrationKey,
-      event_action: eventAction,
-      dedup_key: `shadecommander-${metadata.error_type || 'unknown'}-${Date.now()}`,
-      payload: {
+      event_action: severity === 'success' ? 'resolve' : 'trigger',
+      dedup_key: 'monty-shadecommander'
+    };
+    if (payload.event_action === 'trigger') {
+      payload.payload = {
         summary: title,
         source: 'Monty Home Automation',
         severity: severity,
@@ -202,8 +210,8 @@ class NotificationService {
           timestamp: new Date().toISOString(),
           ...metadata
         }
-      }
-    };
+      };
+    }
 
     const response = await fetch(config.apiUrl, {
       method: 'POST',

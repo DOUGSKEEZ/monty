@@ -5,6 +5,10 @@ const multiVendorMetrics = require('./MultiVendorMetricsService');
 const notificationService = require('./NotificationService');
 const logger = require('../utils/logger').getModuleLogger('shadecommander-monitor');
 
+// Alert only on the 2nd bad check in a row (about 60 s). An Arduino reconnect (~5 s) or a
+// ShadeCommander restart heals within one 30 s check and shouldn't page anyone.
+const ALERT_AFTER_BAD_CHECKS = 2;
+
 class ShadeCommanderMonitorService {
   constructor() {
     this.isRunning = false;
@@ -14,7 +18,9 @@ class ShadeCommanderMonitorService {
     this.consecutiveFailures = 0;
     this.lastHealthyTime = null;
     this.lastNotificationTime = null;
-    this.lastKnownStatus = null; // Track status changes
+    this.badStreak = 0;          // consecutive degraded or down checks
+    this.badSince = null;        // when the current bad streak began
+    this.alertedStatus = null;   // 'degraded' or 'down' once an alert went out, until recovery
     this.healthHistory = [];
     this.maxHistorySize = 100; // Keep last 100 checks
   }
@@ -160,25 +166,28 @@ class ShadeCommanderMonitorService {
           'warning'
         );
         
-        // Send notification on status change
-        if (this.lastKnownStatus !== 'degraded') {
+        if (this._noteBadCheck('degraded')) {
           await notificationService.sendShadeCommanderDegraded(healthResult.details, {
             response_time: healthResult.responseTime,
-            consecutive_failures: this.consecutiveFailures
+            bad_checks_in_a_row: this.badStreak
+          });
+          this.alertedStatus = 'degraded';
+          this.lastNotificationTime = new Date();
+        }
+      } else {
+        // Recovered: say so only if we alerted (a single bad check stayed quiet)
+        if (this.alertedStatus) {
+          await notificationService.sendShadeCommanderRecovered({
+            downtime_seconds: Math.round((new Date() - this.badSince) / 1000),
+            response_time: healthResult.responseTime
           });
           this.lastNotificationTime = new Date();
         }
-      } else if (this.lastKnownStatus && this.lastKnownStatus !== 'healthy') {
-        // Service recovered!
-        await notificationService.sendShadeCommanderRecovered({
-          downtime_seconds: this.lastHealthyTime ? (new Date() - this.lastHealthyTime) / 1000 : null,
-          response_time: healthResult.responseTime
-        });
-        this.lastNotificationTime = new Date();
+        this.badStreak = 0;
+        this.badSince = null;
+        this.alertedStatus = null;
       }
-      
-      this.lastKnownStatus = isFullyHealthy ? 'healthy' : 'degraded';
-      
+
     } catch (error) {
       logger.error('Error sending healthy check metrics:', error);
     }
@@ -207,9 +216,8 @@ class ShadeCommanderMonitorService {
         check_type: 'background'
       });
       
-      // Send events based on failure patterns
+      // Metrics event on the first failure; the notification waits for a 2nd bad check
       if (this.consecutiveFailures === 1) {
-        // First failure
         await multiVendorMetrics.sendEvent(
           'ShadeCommander Down (Background Check)',
           `Background monitor detected failure: ${healthResult.error}`,
@@ -221,17 +229,16 @@ class ShadeCommanderMonitorService {
           },
           'error'
         );
-        
-        // Send notification on first failure
-        if (this.lastKnownStatus !== 'down') {
-          await notificationService.sendShadeCommanderDown(healthResult.error, {
-            error_type: healthResult.errorType,
-            response_time: healthResult.responseTime,
-            consecutive_failures: this.consecutiveFailures
-          });
-          this.lastNotificationTime = new Date();
-        }
-        
+      }
+
+      if (this._noteBadCheck('down')) {
+        await notificationService.sendShadeCommanderDown(healthResult.error, {
+          error_type: healthResult.errorType,
+          response_time: healthResult.responseTime,
+          consecutive_failures: this.consecutiveFailures
+        });
+        this.alertedStatus = 'down';
+        this.lastNotificationTime = new Date();
       } else if (this.consecutiveFailures % 5 === 0) {
         // Every 5th consecutive failure (escalating alert)
         const outageDuration = this.consecutiveFailures * this.checkInterval / 1000;
@@ -261,12 +268,18 @@ class ShadeCommanderMonitorService {
         );
         this.lastNotificationTime = new Date();
       }
-      
-      this.lastKnownStatus = 'down';
-      
+
     } catch (error) {
       logger.error('Error sending failed check metrics:', error);
     }
+  }
+
+  // Count a degraded or down check. True when it's time to alert: the 2nd bad check
+  // in a row, or the problem changed kind (degraded -> down) after that.
+  _noteBadCheck(status) {
+    if (this.badStreak === 0) this.badSince = new Date();
+    this.badStreak++;
+    return this.badStreak >= ALERT_AFTER_BAD_CHECKS && this.alertedStatus !== status;
   }
 
   addToHistory(healthResult) {
